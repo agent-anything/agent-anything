@@ -17,6 +17,8 @@ import {helarcNativeTaskResultDeliveries} from "./HelarcNativeTaskResultDelivery
 import {HelarcNativeWorkingInput,validateHelarcNativeWorkingSources,type HelarcNativeWorkingGroupBasis,type HelarcNativeWorkingSources} from "./HelarcNativeWorkingSources.js";
 
 export interface HelarcNativeTaskInputPorts {
+  readonly workChangeScope?:(runId:string,requestId:string)=>import("../HelarcWorkChangeControl.js").HelarcWorkChangeScope|null|
+    Promise<import("../HelarcWorkChangeControl.js").HelarcWorkChangeScope|null>;
   readonly journal:ProtocolExecutionJournal;
   readonly composition:ModelAgentCompositionBinding;
   readonly controller:HelarcControllerProtocolComposition;
@@ -62,7 +64,9 @@ async function prepareTask(input:TaskDecisionInputSources<HelarcAgentOutput>,por
   const activityId=`${input.toolExposure.controllerRequestId}:native-task`,scope={runId:input.runId,activityId,recipientId:input.agent.id,
     purpose:definition.task.purpose,compositionDigest:composition.digest};
   const activity=bindProtocolModelActivity({composition,scope,conditions:ports.conditions});
-  const catalog=ports.controller.createCallableCatalog(input.toolExposure,input.planLimits,input.plan!==null);
+  const workScope=await ports.workChangeScope?.(input.runId,input.toolExposure.controllerRequestId);
+  if(workScope && workScope.runId!==input.runId)throw new TypeError("helarc_work_scope_mismatch");
+  const catalog=ports.controller.createCallableCatalog(input.toolExposure,input.planLimits,input.plan!==null,workScope??undefined);
   const basis={scope,protocol:definition.protocol,adapter:definition.adapter.implementation,interpreter:HELARC_NATIVE_TASK_INTERPRETER,
     acceptance:{id:`${activityId}:accepted`,revision:"1"},requestId:`${activityId}:request`,controllerRequestId:input.toolExposure.controllerRequestId,
     operationId:participant.protocol===OPENAI_RESPONSES.id?`${activityId}:responses:operation:1`:`${activityId}:create`,record:{id:`${activityId}:response`,revision:"1"},

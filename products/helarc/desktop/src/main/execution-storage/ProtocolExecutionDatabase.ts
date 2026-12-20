@@ -320,9 +320,10 @@ export class ProtocolExecutionDatabase {
               requireSame(source.interpretation,state.activity.composition.composition.adapter.implementation);
               if(!sameRevisionRef(source.record,value.ref)||source.operationId!==value.operationId)fail("source_record_mismatch");
             }
-            const previous=this.record(activityId,value.ref);if(previous){requireSame(previous,value);break;}
+            const intent=value.kind==="dispatch_intent"||value.kind==="reconciliation_intent";
+            const previous=this.record(activityId,value.ref);if(previous){requireSame(previous,value);if(intent)return {dispatch:"historical" as const};break;}
             this.put("protocol_records",["activity_id","id","revision"],[activityId,value.ref.id,value.ref.revision],value);
-            this.fact(state,value.kind,value.ref.id,value);break;
+            this.fact(state,value.kind,value.ref.id,value);if(intent)return {dispatch:"first" as const};break;
           }
           case "purpose": {
             this.fence(state,part.proposal.fence);const value=part.proposal.acceptance;

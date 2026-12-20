@@ -1,4 +1,4 @@
-import type { ToolRevisionRef } from "@agent-anything/tools/identity";
+import {toolRevisionKey,type ToolRevisionRef} from "@agent-anything/tools/identity";
 import type { RegisteredTool } from "@agent-anything/tools/registration";
 import { HELARC_COMPENSATION_GUIDANCE, HELARC_COMPENSATION_FIELD_GUIDANCE } from "../HelarcCompensationInput.js";
 import { EXECUTION_DETAILS_DESCRIPTION } from "../HelarcExecutionDetails.js";
@@ -38,19 +38,23 @@ export interface HelarcBaselineToolGuidance {
 export function createHelarcBaselineToolGuidance(
   selectedTools: readonly RegisteredTool[],
   shellRuntime: HelarcShellRuntimeProfile,
+  contributions:readonly HelarcToolGuidanceSource[]=[],
 ): HelarcBaselineToolGuidance {
-  const selectedByName = selectedToolsByName(selectedTools);
+  const additional=new Set(contributions.map(source=>toolRevisionKey(source.tool)));
+  if(additional.size!==contributions.length || selectedTools.filter(t=>additional.has(toolRevisionKey(t.descriptor.ref))).length!==additional.size)
+    throw new TypeError("Direct action guidance must identify exactly its selected tool revision.");
+  const selectedByName = selectedToolsByName(selectedTools.filter(t=>!additional.has(toolRevisionKey(t.descriptor.ref))));
   if (!selectedByName.has(shellRuntime.toolName)) {
     throw new TypeError("Helarc Shell runtime does not match the selected native Shell Tool.");
   }
-  const sources = Object.freeze(HELARC_BASELINE_TOOL_CONTRACTS.map((contract) =>
+  const sources = Object.freeze([...HELARC_BASELINE_TOOL_CONTRACTS.map((contract) =>
     createHelarcBaselineToolGuidanceSource(
       contract.name,
       selectedByName.get(contract.name)?.descriptor.ref ?? alternateShellRef(contract.name),
       contract.name === shellRuntime.toolName ? shellRuntime : null,
       selectedByName.get(contract.name)?.descriptor.inputSchema,
     )
-  ));
+  ),...contributions]);
   const release = createHelarcToolGuidanceRelease({
     id: HELARC_BASELINE_TOOL_GUIDANCE_RELEASE_ID,
     guidanceProfileRevision: HELARC_BASELINE_TOOL_GUIDANCE_PROFILE_REVISION,

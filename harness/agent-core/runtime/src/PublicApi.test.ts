@@ -164,6 +164,7 @@ expect(Object.keys(contextApi).sort()).toEqual(["confirmInputSupplyPreparation",
       "runSettlementFailure",
       "sameRunSuspensionRef",
       "snapshotResolvedRunPermissionConfig",
+      "snapshotApprovalReviewerBinding",
       "snapshotRunCauseSourceRef",
       "snapshotRunResumeRequestInput",
       "snapshotRunSettlement",
@@ -172,7 +173,7 @@ expect(Object.keys(contextApi).sort()).toEqual(["confirmInputSupplyPreparation",
       "snapshotRunSuspendRequestInput",
       "toRunCancellationSummary",
     ].sort());
-    expect(Object.keys(runnerApi).sort()).toEqual(["RunExecutionCoordinator", "ModelTaskDecisionCoordinator", "DirectTaskDecisionCoordinator", "ActivityContinuationCoordinator", "createActivityContinuationArrangement", "RunRecoveryError", "retainedRunResult", "RunCommitError", "validateRunTreeCommit", "RunTreeCommitWriter", "RUN_LIFECYCLE_DESCRIPTION", "retainRunConfiguration", "restoreRunConfiguration"].sort());
+    expect(Object.keys(runnerApi).sort()).toEqual(["RunExecutionCoordinator", "ModelTaskDecisionCoordinator", "DirectTaskDecisionCoordinator", "ActivityContinuationCoordinator", "createActivityContinuationArrangement", "RunRecoveryError", "retainedRunResult", "RunCommitError", "validateRunTreeCommit", "RunTreeCommitWriter", "receiveDormantInteraction", "RUN_LIFECYCLE_DESCRIPTION", "retainRunConfiguration", "restoreRunConfiguration"].sort());
     expect(runnerApi).not.toHaveProperty("ActionEnforcementPipeline");
     expect(runnerApi).not.toHaveProperty("RunState");
     expect(runnerApi).not.toHaveProperty("RuntimeEventEmitter");

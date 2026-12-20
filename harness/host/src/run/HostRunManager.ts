@@ -72,6 +72,7 @@ export type HostRunSteeringReceipt = RunSteeringSubmissionReceipt;
 export type HostRunStatusProjection = HostRunProjection;
 
 export interface HostInteractionSubmission {
+  readonly origin?: {readonly actorId:string; readonly threadId:string; readonly ownerRunId:string};
   readonly request: InteractionRequestRef;
   readonly submissionId: string;
   readonly payload: unknown;
@@ -138,6 +139,7 @@ interface HostRunRegistration<TOutput> {
 }
 
 export interface CreateHostRunManagerInput {
+  readonly receiptTime?: (request:InteractionRequestRef) => string;
   readonly runner: RunExecutionCoordinator;
   readonly terminalRetentionLimit?: number;
   readonly now?: () => string;
@@ -163,7 +165,7 @@ export function createHostRunManager(input: CreateHostRunManagerInput): HostRunM
       assertStartInput(startInput);
       const binding = createHostRunBinding({sessionId: startInput.sessionId, taskId: startInput.runInput.task.id,
         startedAt: readNow(now), enforcement: startInput.runConfig.permissions.permissionProfile.enforcement},
-      now, input.onProjectionListenerFailure);
+      now, input.onProjectionListenerFailure,input.receiptTime);
       const admitted = await input.runner.admit(startInput.agent, startInput.runInput, startInput.runConfig,
         {...binding.observers, modelInteractionSeed: startInput.modelInteractionSeed});
       const registration = binding.bind(admitted.handle);
@@ -179,13 +181,14 @@ export function createHostRunManager(input: CreateHostRunManagerInput): HostRunM
         now,
         startInput,
         input.onProjectionListenerFailure,
+        input.receiptTime,
       );
       registry.admit(registration);
       return registration.activeRun;
     },
     getRun: (runId: string) => registry.get(runId),
     async recover(recovery: HostRunRecoveryInput): Promise<HostActiveRun> {
-      const binding = createHostRunBinding(recovery, now, input.onProjectionListenerFailure);
+      const binding = createHostRunBinding(recovery, now, input.onProjectionListenerFailure,input.receiptTime);
       const handle = await input.runner.recover(recovery.runId, recovery.bindings, {...binding.observers, recoveryCancellation: recovery.cancellation});
       const registration = binding.bind(handle);
       registry.admit(registration);
@@ -201,10 +204,11 @@ function startHostRun<TOutput>(
   now: () => string,
   input: HostRunStartInput<TOutput>,
   onListenerFailure: CreateHostRunManagerInput["onProjectionListenerFailure"],
+  receiptTime: CreateHostRunManagerInput["receiptTime"],
 ): HostRunRegistration<TOutput> {
   assertStartInput(input);
   const binding = createHostRunBinding({sessionId: input.sessionId, taskId: input.runInput.task.id,
-    startedAt: readNow(now), enforcement: input.runConfig.permissions.permissionProfile.enforcement}, now, onListenerFailure);
+    startedAt: readNow(now), enforcement: input.runConfig.permissions.permissionProfile.enforcement}, now, onListenerFailure,receiptTime);
   return binding.bind(runner.start(input.agent, input.runInput, input.runConfig, {
     ...binding.observers, modelInteractionSeed: input.modelInteractionSeed,
   }));
@@ -214,6 +218,7 @@ function createHostRunBinding(
   input: Pick<HostRunRecoveryInput, "sessionId" | "taskId" | "startedAt" | "enforcement">,
   now: () => string,
   onListenerFailure: CreateHostRunManagerInput["onProjectionListenerFailure"],
+  receiptTime: CreateHostRunManagerInput["receiptTime"],
 ) {
   const sessionId = input.sessionId;
   const taskId = input.taskId;
@@ -325,16 +330,7 @@ function createHostRunBinding(
       }
       let submission: Parameters<RunHandle["submitInteraction"]>[0];
       try {
-        const request = snapshotInteractionRequestRef(candidate.request);
-        const submissionId = identity(candidate.submissionId, "Interaction submissionId");
-        const payload = snapshotUnknown(candidate.payload);
-        submission = Object.freeze({
-          request,
-          submissionId,
-          contentDigest: canonicalDigest(payload),
-          payload,
-          receivedAt: readNow(now),
-        });
+        submission = captureHostReply(sessionId,candidate,request=>receiptTime?receiptTime(request):now());
       } catch {
         return Object.freeze({
           status: "rejected",
@@ -523,6 +519,15 @@ function assertRunResultIdentity<TOutput>(result: RunResult<TOutput>, runId: str
   if (result.runId !== runId || result.taskId !== taskId) {
     throw new Error("Runner returned a result for a different Host Run.");
   }
+}
+
+export function captureHostReply(sessionId:string,candidate:HostInteractionSubmission,
+  receiptTime:(request:HostInteractionSubmission["request"])=>string):Parameters<RunHandle["submitInteraction"]>[0] {
+  const request=snapshotInteractionRequestRef(candidate.request),payload=snapshotUnknown(candidate.payload),origin=candidate.origin;
+  if(origin && origin.threadId!==sessionId)throw new TypeError("Wrong reply session.");
+  return Object.freeze({...(origin?{origin:Object.freeze({actorId:identity(origin.actorId,"reply actor"),threadId:sessionId,
+      ownerRunId:identity(origin.ownerRunId,"reply owner")})}:{}),request,payload,submissionId:identity(candidate.submissionId,"Interaction submissionId"),
+    contentDigest:canonicalDigest(payload),receivedAt:readNow(()=>receiptTime(request))});
 }
 
 function readNow(now: () => string): string {

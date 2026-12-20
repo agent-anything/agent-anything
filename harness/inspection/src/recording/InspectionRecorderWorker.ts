@@ -27,6 +27,7 @@ let heartbeat: ReturnType<typeof setInterval> | undefined;
 let reconciliation: ReturnType<typeof setTimeout> | undefined;
 let processing = Promise.resolve();
 let projectionScheduled = false;
+let attemptEnabled=true, attemptScheduled=false;
 const barriers = new Map<number, {target: number; close: boolean; accepted: number; healthRevision: number}>();
 function stopMaintenance(): void {
   clearInterval(heartbeat); clearTimeout(reconciliation); maintenance?.close();
@@ -107,6 +108,24 @@ try {
   port.close();
 }
 
+function scheduleAttemptSlice():void {
+  if(!attemptEnabled||attemptScheduled||failed||closing)return;
+  attemptScheduled=true;
+  setImmediate(()=>{
+    processing=processing.then(()=>{
+      attemptScheduled=false;
+      if(!attemptEnabled||failed||closing)return;
+      try{
+        const target=db.snapshot().recording!.native.target;
+        if(db.attempts.advance(target)<target)scheduleAttemptSlice();
+      }catch{
+        attemptEnabled=false;
+        try{db.attempts.markFailed();}catch{/* The last committed cursor remains authoritative. */}
+      }
+    });
+  });
+}
+
 function scheduleProjection(): void {
   if (projectionScheduled || failed || closing) return;
   projectionScheduled = true;
@@ -181,7 +200,11 @@ if (!failed) port.on("message", (message: RecorderCommand) => {
       await ensureBudget(reservation);
       const receipt = db.writeNativeBatch(message.id, message.digest, message.offers, message.health);
       send({kind: "ack", receipt, coverage: db.snapshot()});
-      refreshBudget(); usage.check(); scheduleProjection();
+      refreshBudget(); usage.check(); scheduleProjection();scheduleAttemptSlice();
+    } else if(message.kind==="attempt_projection_schedule"){
+      attemptEnabled=message.enabled;
+      if(attemptEnabled)scheduleAttemptSlice();
+      send({kind:"attempt_projection_schedule_ack",id:message.id,coverage:db.snapshot()});
     } else if(message.kind==="capture_policy") {
       const policy=validateInspectionCapturePolicy(message.policy);
       db.updateCoverage({capture:{enabled:policy.enabled,policyRevision:policy.revision}});

@@ -1,3 +1,4 @@
+import { HELARC_QUESTION_FIELDS, HELARC_ANSWER_FIELDS } from "./HelarcQuestionContracts.js";
 import type { ToolAnnotations, ToolJsonObject } from "@agent-anything/tools/catalog";
 import {HELARC_PROCESS_OBSERVATION_SCHEMA, HELARC_PROCESS_WAIT_SCHEMA} from "./HelarcProcessSchemas.js";
 import { EXECUTION_DETAILS_DESCRIPTION, EXECUTION_DETAILS_SCHEMA, EXECUTION_REFERENCE_SCHEMA } from "./HelarcExecutionDetails.js";
@@ -296,42 +297,11 @@ const ASK_USER_QUESTION = contract({
   name: "AskUserQuestion",
   description: "Request bounded missing information or a user decision.",
   inputSchema: objectSchema(["questions"], {
-    questions: {
-      type: "array",
-      minItems: 1,
-      maxItems: 4,
-      items: objectSchema(["id", "prompt", "allow_multiple"], {
-        id: { type: "string", minLength: 1, maxLength: 128 },
-        prompt: { type: "string", minLength: 1, maxLength: 4_096 },
-        options: {
-          type: "array",
-          minItems: 1,
-          maxItems: 8,
-          items: objectSchema(["label", "description"], {
-            label: { type: "string", minLength: 1, maxLength: 256 },
-            description: { type: "string", minLength: 1, maxLength: 1_024 },
-          }),
-        },
-        allow_multiple: { type: "boolean" },
-      }),
-    },
+    questions: HELARC_QUESTION_FIELDS,
   }),
   outputSchema: objectSchema(["request_ref", "answers"], {
     request_ref: { type: "string", minLength: 1, maxLength: 1_024 },
-    answers: {
-      type: "array",
-      minItems: 1,
-      maxItems: 4,
-      items: objectSchema(["question_id", "selected_labels", "text"], {
-        question_id: { type: "string", minLength: 1, maxLength: 128 },
-        selected_labels: {
-          type: "array",
-          maxItems: 8,
-          items: { type: "string", minLength: 1, maxLength: 256 },
-        },
-        text: { anyOf: [{ type: "string" }, { type: "null" }] },
-      }),
-    },
+    answers: HELARC_ANSWER_FIELDS,
   }),
   annotations: {},
   binding: {

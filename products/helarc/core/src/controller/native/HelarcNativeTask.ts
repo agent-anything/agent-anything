@@ -7,6 +7,7 @@ import { validatePlanUpdate, type PlanLimits } from "@agent-anything/agent-runti
 import { finalResultInputError } from "../HelarcFinalResultInput.js";
 import { selectHelarcFinalReplyText, createHelarcEndingSignalFeedback } from "../HelarcFinalReply.js";
 import { type HelarcModelCallableBinding } from "../HelarcModelCallableCatalog.js";
+import {snapshotWorkChangeScope,workChangeDefinition} from "../HelarcWorkChangeControl.js";
 
 export const HELARC_NATIVE_TASK_INTERPRETER={id:"helarc.native-task",revision:"1"} as const;
 import type {HelarcNativeTaskBinding,HelarcNativeTaskText,HelarcCommittedTaskReply,HelarcNativeTaskProposal} from "./HelarcNativeTaskContracts.js";
@@ -15,8 +16,13 @@ export function nativeTaskCatalog(binding:Omit<HelarcNativeTaskBinding,"catalogR
   const catalog=compileNativeCatalog({protocol:binding.protocol,purpose:binding.scope.purpose,definitions:binding.catalog.map(c=>c.definition),mode:binding.schemaMode},observe);
   if(binding.catalog.some(c=>c.definition.name!==c.binding.callableName)||
     binding.catalog.some(c=>c.binding.kind!=="tool"&&(c.binding.kind!=="control"||
-      c.binding.control!==c.binding.callableName||!["update_plan","final_result"].includes(c.binding.control)))||
+      c.binding.control!==c.binding.callableName||!["update_plan","final_result","propose_work_change"].includes(c.binding.control)))||
     new Set(binding.catalog.map(c=>c.binding.callableName)).size!==binding.catalog.length)throw new NativeProtocolError("helarc_native_catalog_invalid");
+  for(const c of binding.catalog)if(c.binding.kind==="control" && c.binding.control==="propose_work_change"){
+    const scope=snapshotWorkChangeScope(c.binding.scope,binding.controllerRequestId);
+    if(scope.runId!==binding.scope.runId||modelInputValueDigest(workChangeDefinition(scope))!==modelInputValueDigest(c.definition))
+      throw new NativeProtocolError("helarc_native_catalog_invalid");
+  }
   return catalog;
 }
 

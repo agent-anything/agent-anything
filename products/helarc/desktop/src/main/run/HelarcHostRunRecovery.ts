@@ -5,8 +5,8 @@ import {originalPreparationLimitation} from "../execution-storage/HelarcExecutio
 import {validateHelarcNativeContextRunBinding} from "../context/HelarcNativeContextRunBinding.js";
 import {prepareHelarcHostRun,type PreparedHelarcHostRun,type PrepareHelarcHostRunInput} from "./HelarcHostRunComposition.js";
 
-type RecoveryPorts=Pick<PrepareHelarcHostRunInput,"activityHost"|"commandOutputDirectory"|"inspection"|
-  "contextManifestPersistence"|"runTranscriptPort"|"sessionAuthorityPort"|"persistentPolicyAmendments"|"connectionRetention"> & {
+type RecoveryPorts=Pick<PrepareHelarcHostRunInput,"activityHost"|"commandOutputDirectory"|"inspection"|"directActions"|"humanReceiptClock"|"humanReplyAccess"|"workChangeParticipants"|"interactionReviewParticipant"|"retainedParticipants"|"bindWorkPorts"|
+  "reportPublisher"|"answerDeliveryOwner"|"childHistoryOwner"|"contextManifestPersistence"|"runTranscriptPort"|"sessionAuthorityPort"|"persistentPolicyAmendments"|"connectionRetention"> & {
   readonly executionStore:HelarcExecutionStore;
   readonly recoverProvider:(saved:HelarcExecutionAdmission)=>Promise<Provider>;
   readonly recoverNative?:(saved:Extract<HelarcExecutionAdmission,{version:4}>)=>Promise<import("./HelarcNativeHostArrangement.js").HelarcNativeHostArrangement>;

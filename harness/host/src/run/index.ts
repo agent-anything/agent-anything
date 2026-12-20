@@ -1,5 +1,6 @@
 export {
   createHostRunManager,
+  captureHostReply,
   type CreateHostRunManagerInput,
   type HostActiveRun,
   type HostInteractionSubmission,

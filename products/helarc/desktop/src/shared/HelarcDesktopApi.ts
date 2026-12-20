@@ -745,11 +745,13 @@ export interface HelarcInteractionSubmissionCommandReceipt
       }
     | {
         readonly status: "rejected";
-      readonly code:
+        readonly code:
           | "interaction_not_pending"
           | "interaction_version_stale"
           | "interaction_submission_conflict"
           | "interaction_submission_invalid"
+          | "interaction_answer_already_claimed"
+          | "interaction_receipt_deadline_elapsed"
           | "run_settled";
         readonly receipt: {
           readonly receiptId: string;
@@ -966,7 +968,14 @@ export interface HelarcDesktopApi {
   steerRun(input: HelarcSteerRunInput): Promise<HelarcHostCommandResponse>;
   resumeDescendant(input: HelarcResumeDescendantInput): Promise<HelarcHostCommandResponse>;
   cancelDescendant(input:{readonly commandId:string;readonly runId:string;readonly parentRunId:string;readonly relationId:string;readonly childRunId:string;readonly requestId:string;readonly requestRevision:string;readonly reason:string|null}): Promise<HelarcHostCommandResponse>;
-  submitInteraction(input: HelarcSubmitInteractionInput): Promise<HelarcHostCommandResponse>;
+  submitInteraction(input: HelarcSubmitInteractionInput): Promise<{
+    readonly snapshot:HelarcMainSnapshot;
+    readonly receipt:{readonly status:"accepted_for_resolution"|"duplicate_identical";readonly receiptId:string}|
+      {readonly status:"rejected";readonly code:string}|{readonly status:"unconfirmed"|"not_available"};
+  }>;
+  discoverOriginalInteractions(after?:string|null,limit?:number):Promise<{items:readonly Pick<HelarcSubmitInteractionInput,"runId"|"request">[];next:string|null}>;
+  readOriginalReply(input:Pick<HelarcSubmitInteractionInput,"runId"|"request"|"submissionId">):Promise<
+    {readonly status:"not_available"|"unconfirmed"}|{readonly status:"recorded";readonly receiptId:string;readonly recordedAt:string}>;
   getRunStatus(input: HelarcGetRunStatusInput): Promise<HelarcRunStatusResponse>;
   openThread(
     input: HelarcOpenThreadInput,

@@ -1,3 +1,4 @@
+import {freezeNativeInputUse} from "./HelarcNativeInputUse.js";
 import {modelInputValueDigest as digest,assessInputCapacity} from "@agent-anything/model-interaction/input";
 import {containsMaterialRange,type MaterialCustodyPort,type MaterialReadPage,type MaterialHold} from "@agent-anything/context/custody";
 import type {RepresentationCatalogPort,RepresentationRecord,RepresentationJudgment} from "@agent-anything/context/representation";
@@ -71,8 +72,8 @@ export async function prepareHelarcNativeOriginalInput(input:{
     settingSources:Object.keys(settings).map(field=>({field,source:source.request.id,digest:digest(settings[field])})),
     selection:{id:selectionId,revision:"1",boundary:prepared.sourceDigest,judgments:[judgmentId]},
     groups});
-  const selected:HelarcRetainedNativeInput={kind:"helarc_native_input",manifest,
-    ...realizeHelarcNativeInput(manifest,prepared.wire,input.continuity),workingSources:prepared.workingSources};
+  const selected:HelarcRetainedNativeInput=freezeNativeInputUse({kind:"helarc_native_input",manifest,
+    ...realizeHelarcNativeInput(manifest,prepared.wire,input.continuity),workingSources:prepared.workingSources});
   const measurement=input.measurement?await (()=>{
     if(!ports.measurement)throw new TypeError("native_original_measurement_unavailable");
     return ports.measurement.measure({activity,native:selected,inputId,selection:input.measurement},signal);

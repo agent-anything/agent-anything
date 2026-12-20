@@ -74,6 +74,7 @@ export {
 } from "./DelegationResult.js";
 export type { DelegationResultConstructionInput } from "./DelegationResultConstruction.js";
 export * from "./DelegationNarrativeSource.js";
+export * from "./DelegationReportDisclosure.js";
 export { constructDelegationResult } from "./DelegationResultConstruction.js";
 export type {
   DelegationSteeringReceipt,

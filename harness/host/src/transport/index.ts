@@ -1,3 +1,12 @@
+export {matchesHostReplyRequest,originalHostReplyReceipt,type HostOriginalReplyReceipt} from "./HostOriginalReplyEvidence.js";
+export {
+  createHostInteractionReplyIngress,
+  type HostReplyScope,
+  type HostOriginalInteraction,
+  type HostOriginalSubmission,
+  type HostReplyDisposition,
+  type HostInteractionReplyOwner,
+} from "./HostInteractionReplyIngress.js";
 export {
   createHostCommandDispatcher,
   HOST_COMMAND_REASON_MAX_LENGTH,

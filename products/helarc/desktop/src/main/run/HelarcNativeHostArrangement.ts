@@ -11,6 +11,7 @@ export interface HelarcNativeHostArrangement {
   readonly configuration:ProviderConfiguration;
   readonly connection:RetainedConnection;
   compose(input:{rootRunId:string;store:HelarcExecutionStore;host:HelarcActivityHost;context:HelarcNativeContextRunBinding;
+    workChangeScope?:import("@agent-anything/helarc/composition").HelarcNativeTaskCompositionPorts["workChangeScope"];
     deliveryMode:"buffered"|"streaming";now:()=>string}):HelarcNativeHostActivities;
 }
 export interface HelarcNativeHostActivities {

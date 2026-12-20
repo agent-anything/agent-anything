@@ -61,7 +61,7 @@ export class HelarcResponsePreviewStore {
     }
     this.nativeCalls.delete(proposal.evidence.scope.activityId);
   }
-  bindRequest(runId: string, requestId: string, catalog: HelarcModelCallableCatalog): void {
+  bindRequest(runId: string, requestId: string, catalog: Pick<HelarcModelCallableCatalog,"bindings">): void {
     this.finalBindings.set(JSON.stringify([runId, requestId]), new Set(catalog.bindings.flatMap(binding =>
       binding.kind === "control" && binding.control === "final_result" ? [binding.callableName] : [])));
     while (this.finalBindings.size > 256) this.finalBindings.delete(this.finalBindings.keys().next().value!);

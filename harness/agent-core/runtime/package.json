@@ -46,7 +46,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:receipt-deadline": "vitest run --config tests/receipt-deadline.vitest.config.ts"
   },
   "agentAnything": {
     "architecture": {

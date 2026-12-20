@@ -1,4 +1,4 @@
-import type {SharedAcceptancePort,SharedAcceptanceProposal} from "@agent-anything/agent-runtime/activity";
+import {acquireSharedDispatch,type SharedAcceptancePort,type SharedAcceptanceProposal} from "@agent-anything/agent-runtime/activity";
 import {retainProtocolContent,readProtocolContent,type ProtocolExecutionJournal,type ProtocolExecutionFence,type ProtocolEvidenceScope,
   type ProtocolEvidenceRevision,type ProtocolContentRef,type ProtocolContentWork,type ProtocolJournalRecord,type ProtocolExecutionState,
   type ProtocolJournalPart,type ProtocolModelActivity} from "@agent-anything/agent-runtime/model-access";
@@ -107,12 +107,14 @@ export class HelarcResponsesCompactStore implements ResponsesCompactStore {
       await retainHelarcNativeDispatchUsage({journal:c.journal,acceptance:c.acceptance,state:execution,record,
         operation:"compact",endpoint:null,submittedAt:null});
     };
-    if(await matched()){await registerDispatch();return;}
+    const dispatching=segment?.kind==="dispatch";
+    if(await matched()){await registerDispatch();if(dispatching)throw new TypeError("compact_dispatch_already_committed");return;}
     const proposal:SharedAcceptanceProposal={id:`compact-checkpoint:${digest({parts,scope:c.scope})}`,scope:c.scope.runId,actor:c.scope.owner,parts};
     try{
-      const receipt=await c.acceptance.accept(proposal);
+      const receipt=dispatching?await acquireSharedDispatch(c.acceptance,proposal):await c.acceptance.accept(proposal);
       if(receipt.outcome!=="accepted")throw new TypeError(`compact_not_retained:${receipt.rejection?.code}`);
     }catch(error){
+      if(dispatching)throw error;
       if(await matched()){await registerDispatch();return;}
       const current=await c.journal.command({kind:"state",activityId:c.fence.activityId}) as ProtocolExecutionState|null;
       if(record?.kind==="observation"&&current&&digest(current.fence)!==digest(c.fence)){

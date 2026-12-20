@@ -34,6 +34,8 @@ const channels = Object.freeze({
   startRun: "helarc:start-run",
   steerRun: "helarc:steer-run",
   submitInteraction: "helarc:submit-interaction",
+  discoverOriginalInteractions:"helarc:discover-original-interactions",
+  readOriginalReply: "helarc:read-original-reply",
 });
 
 contextBridge.exposeInMainWorld("helarc", Object.freeze({
@@ -214,6 +216,10 @@ contextBridge.exposeInMainWorld("helarc", Object.freeze({
       submissionId: input?.submissionId,
       payload: input?.payload,
     },
+  }),
+  discoverOriginalInteractions:(after=null,limit=32)=>ipcRenderer.invoke(channels.discoverOriginalInteractions,after,limit),
+  readOriginalReply: (input) => ipcRenderer.invoke(channels.readOriginalReply, {
+    runId:input?.runId,request:input?.request,submissionId:input?.submissionId,
   }),
   getRunStatus: (input) => ipcRenderer.invoke(channels.getRunStatus, {
     version: COMMAND_VERSION,

@@ -472,29 +472,12 @@ describe("Helarc IPC", () => {
           projection: { privateProjection: PRIVATE_RESULT },
         };
       }
-      expect(expectedKind).toBe("interaction.submit");
-      return {
-        version: 1,
-        commandId: command.commandId,
-        runId: command.runId,
-        kind: "interaction.submit",
-        status: "handled",
-        result: {
-          status: "accepted_for_resolution",
-          receipt: {
-            receiptId: "interaction-receipt-1",
-            request,
-            submissionId: "approval-submission-1",
-            status: "accepted_for_resolution",
-            recordedAt: "2026-08-03T00:00:01.000Z",
-            privateDigest: PRIVATE_RESULT,
-          },
-        },
-        projection: { privateProjection: PRIVATE_RESULT },
-      };
+      throw new Error("A scoped reply is not a command to the active Run");
     });
-    const controller = controllerDouble(snapshot, { dispatchHostCommand });
-    registerHelarcIpc({ window: windowDouble(), controller });
+    const submitOriginalInteraction=vi.fn(async()=>({status:"accepted_for_resolution",receiptId:"interaction-receipt-1"}));
+    const controller = controllerDouble(snapshot, { dispatchHostCommand,submitOriginalInteraction });
+    const frame={url:"file:///helarc/index.html"},contents={mainFrame:frame,getURL:()=>frame.url,send:vi.fn(),on:vi.fn()};
+    registerHelarcIpc({ window: windowDouble({webContents:contents}), controller });
     const steer = requiredHandler(HELARC_IPC_CHANNELS.steerRun);
     const submitInteraction = requiredHandler(HELARC_IPC_CHANNELS.submitInteraction);
     const steeringCommand = {
@@ -520,14 +503,13 @@ describe("Helarc IPC", () => {
     };
 
     const steeringResponse = await steer({}, steeringCommand);
-    const interactionResponse = await submitInteraction({}, interactionCommand);
+    await expect(submitInteraction({sender:contents,senderFrame:{}},interactionCommand)).rejects.toThrow("interaction_sender_not_available");
+    const interactionResponse = await submitInteraction({sender:contents,senderFrame:frame}, interactionCommand);
 
     expect(dispatchHostCommand).toHaveBeenNthCalledWith(1, steeringCommand, "run.steer");
-    expect(dispatchHostCommand).toHaveBeenNthCalledWith(
-      2,
-      interactionCommand,
-      "interaction.submit",
-    );
+    expect(dispatchHostCommand).toHaveBeenCalledTimes(1);
+    expect(submitOriginalInteraction).toHaveBeenCalledTimes(1);
+    expect(submitOriginalInteraction).toHaveBeenCalledWith(interactionCommand);
     expect(steeringResponse).toMatchObject({
       receipt: {
         kind: "run.steer",
@@ -544,16 +526,7 @@ describe("Helarc IPC", () => {
     });
     expect(interactionResponse).toMatchObject({
       receipt: {
-        kind: "interaction.submit",
-        status: "handled",
-        result: {
-          status: "accepted_for_resolution",
-          receipt: {
-            receiptId: "interaction-receipt-1",
-            submissionId: "approval-submission-1",
-            request: { id: "interaction-1", requestVersion: 2 },
-          },
-        },
+        status:"accepted_for_resolution",receiptId:"interaction-receipt-1",
       },
       snapshot: { status: "running" },
     });
@@ -682,11 +655,13 @@ function controllerDouble(
 function windowDouble(
   overrides: Record<string, unknown> = {},
 ): BrowserWindow {
+  const contents=overrides.webContents??{send:vi.fn(),on:vi.fn()};
+  Object.assign(contents,{ipc:{handle:electron.handle,removeHandler:(channel:string)=>electron.handlers.delete(channel)}});
   return {
     isDestroyed: vi.fn(() => false),
     once: vi.fn(),
-    webContents: { send: vi.fn(), on:vi.fn() },
     ...overrides,
+    webContents:contents,
   } as unknown as BrowserWindow;
 }
 

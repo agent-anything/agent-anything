@@ -279,6 +279,37 @@ export interface RunResourceFinalizerPort {
 }
 
 export interface RunExecutionCoordinatorDependencies {
+  readonly bindWorkPorts?:(work:Readonly<Pick<import("./RunHandle.js").RunHandle,"runId"|"reportPurposes"|"retainedWork"|"workDependencies"|"workChanges"|"interactionReviews"|"answerDeliveries">>)=>void;
+  readonly readConditionFinding?:(ownerRunId:string,input:import("./WorkDependencyPort.js").WorkConditionObservation)=>
+    import("./WorkDependencyPort.js").WorkConditionFinding|null;
+  /** The pinned participant resolves an issuer for the exact original condition, not the current UI. */
+  readonly selectReportPublication?:import("../delegation/index.js").ReportSelectionOwner;
+  readonly reportPublisher?:import("../delegation/index.js").DelegationReportPublisher;
+  /** The outgoing report grant is never authority for a successor to import private Child history. */
+  readonly childHistoryOwner?:{
+    readonly binding:{readonly id:string;readonly revision:string};
+    readGrant(input:{readonly locator:import("./RunCommitPort.js").ChildHistoryLocator;
+      readonly continuation:import("@agent-anything/agent-core/delegation").DescendantContinuationCorrelation;
+      readonly parentRunId:string;readonly actionId:string;readonly callId:string}):
+        Promise<import("@agent-anything/interaction/protocol").InteractionSubjectRef|null>;
+  };
+  readonly answerDeliveryOwner?:import("./AnswerFirstDeliveryPort.js").AnswerFirstDeliveryOwner;
+  readonly originalReviewOwner?:(original:import("@agent-anything/interaction/protocol").InteractionRequestRef,
+    origin:import("@agent-anything/agent-core/run").WorkConditionUse)=>import("./InteractionReviewPort.js").InteractionReviewOwner|null;
+  /** Reads the accepted work revision and its requirement from the work owner. Cannot grant dispatch. */
+  readonly readWorkDependencyBasis?:(use:import("@agent-anything/agent-core/run").WorkConditionUse)=>
+    import("./WorkDependencyPort.js").WorkDependencyBasis|null;
+  /** Reads the work owner's original assignment for this specific local effect. Absence leaves it local. */
+  readonly readDelegatedActionWork?: (input:{
+    readonly execution:import("./WorkArrangementPort.js").DelegatedWorkExecution;
+    readonly ownerRunId:string;
+    readonly actionId:string;
+    readonly condition:import("@agent-anything/agent-core/run").WorkConditionUse["condition"];
+  })=>import("@agent-anything/agent-core/run").WorkRevisionRef|null;
+  readonly delegatedDispatchCustody?:"retained_until_transfer";
+  /** Entrusted owner of suitability evidence; absence is not authority to adopt a replacement. */
+  readonly assessWorkReplacement?: (runId:string,proposal:import("./WorkArrangementPort.js").WorkChangeProposal)=>
+    import("./WorkArrangementLedger.js").WorkReplacementAssessment|null;
   readonly runCommits?: import("./RunCommitPort.js").RunCommitPort;
   readonly runTreeCommits?: import("./RunTreeCommitPort.js").RunTreeCommitPort;
   readonly compositeCommits?: import("@agent-anything/operation-composition/execution").CompositeCommitPort;
@@ -292,6 +323,11 @@ export interface RunExecutionCoordinatorDependencies {
   readonly contextProjection: DecisionSourceProjection;
   readonly operations: RunOperationComposition;
   readonly interactions: InteractionProtocolRegistrySnapshot;
+  /** The issuer and trusted receipt boundary of this version use the same clock.
+   * This is not the Run, retry, or external effect clock. */
+  readonly approvalReceiptClock?:{readonly id:string;now():string};
+  readonly interactionScheduling?: (request:import("@agent-anything/interaction/protocol").InteractionRequestRef)=>
+    import("./InteractionScheduling.js").InteractionScheduling|undefined;
   readonly agents?: AgentResolverPort;
   readonly runtimeEventPublisher?: RuntimeEventPublisher;
   readonly auditPort?: AuditPort;

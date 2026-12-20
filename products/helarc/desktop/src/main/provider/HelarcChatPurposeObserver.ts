@@ -1,4 +1,4 @@
-import {ActivityCheckpointError} from "@agent-anything/agent-runtime/activity";
+import {acquireSharedDispatch,ActivityCheckpointError} from "@agent-anything/agent-runtime/activity";
 import {readProtocolContent,retainProtocolContent,type ProtocolExecutionState,type ProtocolModelActivity,
   type ProtocolJournalRecord} from "@agent-anything/agent-runtime/model-access";
 import {modelInputValueDigest as digest} from "@agent-anything/model-interaction/input";
@@ -178,9 +178,10 @@ export class HelarcChatPurposeObserver {
     return record;
   }
   private async record(state:ProtocolExecutionState,record:ProtocolJournalRecord,fenced:boolean){
-    const receipt=await this.store.sharedAcceptance.accept({id:`${record.ref.id}:retain`,scope:state.activity.scope.runId,
+    const proposal={id:`${record.ref.id}:retain`,scope:state.activity.scope.runId,
       actor:state.activity.composition.composition.adapter.implementation.id,
-      parts:[{owner:"protocol_execution",kind:"record",proposal:{fence:fenced?state.fence:null,record}}]});
+      parts:[{owner:"protocol_execution",kind:"record",proposal:{fence:fenced?state.fence:null,record}}]};
+    const port=this.store.sharedAcceptance,receipt=record.kind==="dispatch_intent"?await acquireSharedDispatch(port,proposal):await port.accept(proposal);
     if(receipt.outcome!=="accepted")throw new TypeError(`chat_observation_retention_rejected:${receipt.rejection?.code}`);
   }
 }

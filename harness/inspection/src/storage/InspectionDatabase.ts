@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import {ATTEMPT_PROJECTION_SCHEMA,InspectionAttemptProjection} from "./InspectionAttemptProjection.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ export interface InspectionTelemetryWrite {
 
 const SCHEMA = `
 ${INSPECTION_PROCESS_SCHEMA}
+${ATTEMPT_PROJECTION_SCHEMA}
 CREATE TABLE dataset (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, manifest TEXT NOT NULL, watermark INTEGER NOT NULL, coverage TEXT NOT NULL);
 CREATE TABLE records (id TEXT PRIMARY KEY, sequence INTEGER NOT NULL UNIQUE, capture_sequence INTEGER NOT NULL, subject_key TEXT NOT NULL, run_id TEXT, owner TEXT NOT NULL, subject_kind TEXT NOT NULL, kind TEXT NOT NULL, occurred_at TEXT, fingerprint TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX records_subject ON records(subject_key, sequence);
@@ -58,6 +60,7 @@ export class InspectionDatabase {
   readonly readWork = {bodyReads: 0, loadedBodyBytes: 0, returnedBodyBytes: 0};
   readonly directory: string;
   readonly process:InspectionProcessIndex;
+  readonly attempts:InspectionAttemptProjection;
 
   constructor(directory: string, manifest?: InspectionDatasetManifest, options:{writable?:boolean}={}) {
     this.directory = directory;
@@ -67,6 +70,7 @@ export class InspectionDatabase {
     const file = containedInspectionPath(directory, "inspection.sqlite");
     this.db = new Database(file, { readonly: !manifest&&!options.writable, fileMustExist: !manifest, timeout: 250 });
     this.process=new InspectionProcessIndex(this.db);
+    this.attempts=new InspectionAttemptProjection(this.db);
     try {
       this.db.pragma("trusted_schema = OFF");
       if (manifest) {
@@ -97,6 +101,22 @@ export class InspectionDatabase {
   }
 
   engineVersion(): string { return (this.db.prepare("SELECT sqlite_version() AS version").get() as { version: string }).version; }
+  /** These lookups deliberately do not load a record payload, graph, or dataset coverage. */
+  scopedRecord(id:string, subject:string, watermark:number) {
+    return this.statement("SELECT id,kind,sequence FROM records WHERE id=? AND subject_key=? AND sequence<=?")
+      .get(id,subject,watermark) as {id:string;kind:string;sequence:number}|undefined;
+  }
+  scopedRelation(id:string, from:string, to:string, watermark:number) {
+    return this.statement("SELECT id,kind FROM relations WHERE id=? AND from_key=? AND to_key=? AND sequence<=?")
+      .get(id,from,to,watermark) as {id:string;kind:string}|undefined;
+  }
+  scopedContent(id:string, record:string, watermark:number) {
+    return this.statement("SELECT value FROM contents WHERE id=? AND record_id=? AND sequence<=?")
+      .get(id,record,watermark) as {value:string}|undefined;
+  }
+  recordedWatermark():number {
+    return (this.statement("SELECT watermark FROM dataset WHERE id=1").get() as {watermark:number}).watermark;
+  }
   /** Query-local WAL snapshot; released before returning a page, never across user navigation. */
   beginReadSnapshot():()=>void {this.db.exec("BEGIN");return ()=>{if(this.db.inTransaction)this.db.exec("ROLLBACK");};}
   snapshot(): InspectionCoverage {

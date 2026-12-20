@@ -50,6 +50,7 @@ export {
   deriveRunDeadline,
   isReviewCapablePolicy,
   snapshotResolvedRunPermissionConfig,
+  snapshotApprovalReviewerBinding,
 } from "./RunPermissionConfig.js";
 export type {
   RunAuthorizationBasis,

@@ -1,5 +1,7 @@
 import type { AgentDefinition } from "@agent-anything/agent-core/agent";
 import {snapshotTaskInteractionSeed} from "../decision/TaskInteractionSeed.js";
+import {retainedReviewState} from "./InteractionReviewPort.js";
+import {retainedAnswerDelivery} from "./AnswerFirstDeliveryPort.js";
 import { snapshotToolResultPresenters } from "./ToolResultPresenter.js";
 import { publishRunObservation } from "./RunObserver.js";
 import { publishRunExecutionObservation } from "./RunExecutionObserver.js";
@@ -67,6 +69,7 @@ import {
   type DelegationContextMaterial,
   type DelegationRequest,
 } from "../delegation/index.js";
+import {reportReception} from "../delegation/DelegationReportDisclosure.js";
 import { measureDelegationInitialContextBytes } from "../context-contribution/index.js";
 import {
   snapshotAgentDefinition,
@@ -109,6 +112,16 @@ export class RunExecutionCoordinator {
         now: () => new Date(now()),
       }),
     });
+  }
+
+  private exposeWorkPorts(handle:RunHandle):void {
+    this.dependencies.bindWorkPorts?.(Object.freeze({runId:handle.runId,
+      ...(handle.reportPurposes?{reportPurposes:handle.reportPurposes}:{}),
+      ...(handle.retainedWork?{retainedWork:handle.retainedWork}:{}),
+      ...(handle.workDependencies?{workDependencies:handle.workDependencies}:{}),
+      ...(handle.workChanges?{workChanges:handle.workChanges}:{}),
+      ...(handle.interactionReviews?{interactionReviews:handle.interactionReviews}:{}),
+      ...(handle.answerDeliveries?{answerDeliveries:handle.answerDeliveries}:{})}));
   }
 
   start<TOutput>(
@@ -176,6 +189,7 @@ export class RunExecutionCoordinator {
       resources: configSnapshot.config.runTreeResources,
       approvals: configSnapshot.config.runTreeApprovals,
       rootAuthorityRevision: `${runId}:authority`,
+      workReadinessRule: "owner_evidence_v2",
       now: this.dependencies.now,
     });
     const ordinaryConfig = snapshotRunConfig(configSnapshot.config);
@@ -248,9 +262,18 @@ export class RunExecutionCoordinator {
     const member = records.members.find(entry => entry.head.state.run.id === rootRunId);
     if (!member || member.admission.lineage.kind !== "root") throw new TypeError("Root admission is unavailable.");
     const retainedResult = retainedRunResult(member.head.state);
+    const bindRetainedReader=(handle:ActiveRunHandle<unknown>,m:import("./RunTreeCommitPort.js").RetainedRunTreeMember)=>{
+      const original=m.head.control.interactions,id=m.head.state.run.id;
+      handle.bindRetainedWork({dependencies:async(q,p)=>writer.tree.readWorkDependencies(id,q,p),
+        condition:async c=>writer.tree.readWorkCondition(id,c),
+        answerDelivery:async request=>retainedAnswerDelivery(original,request),
+        review:async request=>retainedReviewState(original,request)});
+      this.exposeWorkPorts(handle);
+    };
     if (retainedResult) {
       const handle = new ActiveRunHandle(rootRunId, createRunCancellationController({runId: rootRunId,
         now: this.dependencies.now}), retainedResult, writer.tree.getSnapshot(), () => {});
+      bindRetainedReader(handle,member);
       handle.start(async () => retainedResult);
       return {handle, checkpoint};
     }
@@ -272,6 +295,7 @@ export class RunExecutionCoordinator {
           ...(head.control.cancellation ? {retainedRequest: head.control.cancellation} : {}),
           now: this.dependencies.now, createRequestId: () => `${runId}:settled-cancellation`}),
           terminal, writer.tree.getSnapshot(), () => {});
+        bindRetainedReader(handle,retained);
         prepared.set(runId, {handle, execution: null, getTerminalFlowOccurrence: () => null,
           activate: () => handle.start(async () => terminal)});
         continue;
@@ -346,6 +370,7 @@ export class RunExecutionCoordinator {
   private async admitDescendant(
     input: RuntimeDescendantRunAdmissionInput,
     parentRunId: string,
+    recipientId:string,
     parentLineage: RunLineage,
     parentDeadlineAt: string,
     parentTask: AgentTask,
@@ -369,6 +394,7 @@ export class RunExecutionCoordinator {
       | "delegation_context_invalid" = "delegation_request_invalid";
     try {
       request = snapshotDelegationRequest(input.request);
+      if(request.task.metadata.reportDisclosureRule!==undefined&&(!treeCommits||request.task.metadata.reportDisclosureRule!=="authorized_parts_v2"||!this.dependencies.reportPublisher?.readDecision))throw new TypeError("original_report_custody_unavailable");
       agent = snapshotAgentDefinition(input.agent);
       if (!sameAgentRevision(agent, request.childAgent)) {
         throw new TypeError("Delegation child Agent does not match the trusted request.");
@@ -459,7 +485,9 @@ export class RunExecutionCoordinator {
           reservation.lineage, tree, contextBytes, startedAt, reservation.deadlineAt,
           runtimeEventPublishers, runTraceObservers, actionExecutionObserver, input.executionFlow,
           treeCommits, true);
-        const admission = prepared.execution.prepareAdmission(draft);
+        const original=prepared.execution.prepareAdmission(draft);
+        const admission=request.task.metadata.reportDisclosureRule===undefined?original:{...original,admission:{
+          ...original.admission!,reportReception:reportReception(request,childRunId,input.relationId,recipientId)}};
         admittedExecution = prepared.execution;
         preparedId = childRunId;
         let consumed = false;
@@ -699,7 +727,7 @@ export class RunExecutionCoordinator {
         task: Object.freeze({ id: input.task.id }), lineage, startedAt,
       }));
     }
-    const execution = new RunExecution<TOutput>(
+    const execution:RunExecution<TOutput> = new RunExecution<TOutput>(
       runId,
       this.dependencies,
       agent,
@@ -719,6 +747,7 @@ export class RunExecutionCoordinator {
       (descendant) => this.admitDescendant(
         descendant,
         runId,
+        execution.activeRecipientId,
         lineage,
         deadlineAt,
         input.task,
@@ -742,6 +771,14 @@ export class RunExecutionCoordinator {
       restored,
     );
     handle.bindCancellationAcceptance(() => execution.confirmCancellation());
+    handle.bindWorkChanges(execution.workChanges);
+    handle.bindReportPurposes(execution.reportPurposes);
+    handle.bindWorkDependencies(execution.workDependencies);
+    handle.bindInteractionReviews(execution.interactionReviews);
+    handle.bindAnswerDeliveries(execution.answerDeliveries);
+    handle.bindRetainedWork({dependencies:execution.workDependencies.read,condition:execution.workDependencies.readCondition,
+      answerDelivery:execution.answerDeliveries.read,review:execution.interactionReviews.read});
+    this.exposeWorkPorts(handle);
     handle.bindInteractionSubmission((submission) =>
       execution.submitInteraction(submission)
     );

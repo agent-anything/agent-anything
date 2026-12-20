@@ -13,6 +13,8 @@ export interface HelarcRetainedNativeInput {
   readonly compactionAgreement?:HelarcResponsesCompactionAgreement;
   readonly resultPresentations?:readonly HelarcNativeResultPresentation[];
   readonly workingSources?:HelarcNativeWorkingSources;
+  /** Absent on legacy selections. The receipt rule is bound before the selection digest is taken. */
+  readonly inputUse?:import("./HelarcNativeInputUse.js").HelarcNativeInputUse;
 }
 export interface HelarcNativeResultPresentation {
   readonly groupId:string;

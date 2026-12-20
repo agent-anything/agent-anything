@@ -1,4 +1,5 @@
 import { snapshotProviderFailure } from "@agent-anything/model-interaction";
+import {snapshotWorkChangeProposal} from "../execution-coordinator/WorkArrangementPort.js";
 import {snapshotTaskModelCallCorrelation} from "./TaskDecisionModelItems.js";
 import {modelInputValueDigest} from "@agent-anything/model-interaction/input";
 import type {TaskModelCallCorrelation} from "./TaskDecisionActivity.js";
@@ -408,6 +409,15 @@ function validateProgressionCandidate(
     throw decisionContractError("controller_candidate_provenance_invalid");
   }
   if (candidate.kind === "state_transition") {
+    if (candidate.transition === "work_change") {
+      try {
+        const input=snapshotWorkChangeProposal(candidate.input);
+        if(input.ref.owner!=="runtime"||input.ref.kind!=="model_call" || input.ref.id!==modelCallRef.id ||
+          input.ref.revision!==modelInputValueDigest(modelCallRefKey(modelCallRef)))
+          throw new TypeError("work_proposal_source_mismatch");
+        return Object.freeze({kind:"state_transition",transition:"work_change",input,modelCallRef} as const);
+      }catch{throw decisionContractError("controller_work_proposal_invalid");}
+    }
     if (candidate.transition === "plan_update") {
       return Object.freeze({
         kind: "state_transition" as const,

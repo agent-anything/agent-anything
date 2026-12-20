@@ -18,6 +18,7 @@ import {
   deriveAuthorityCommitDeadline,
   deriveRunDeadline,
   snapshotResolvedRunPermissionConfig,
+  snapshotApprovalReviewerBinding,
   type ResolvedRunPermissionConfig,
 } from "./RunPermissionConfig.js";
 import {
@@ -31,6 +32,17 @@ import {
 } from "./ApprovalSummary.js";
 
 describe("Run permission configuration", () => {
+  it("freezes original human receipt terms and does not upgrade older reviewer bindings",()=>{
+    const old=userReviewerBinding();
+    if(old.kind!=="user")throw new Error("Expected a human reviewer");
+    expect(snapshotApprovalReviewerBinding(old)).not.toHaveProperty("receiptBinding");
+    const terms={revision:"2" as const,clockId:"original"};
+    const saved=snapshotApprovalReviewerBinding({...old,receiptBinding:terms});
+    terms.clockId="new";
+    expect(saved).toMatchObject({receiptBinding:{revision:"2",clockId:"original"}});
+    for(const invalid of [{revision:"3",clockId:"valid"},{revision:"2",clockId:"not valid"},{...terms,unknown:true}])
+      expect(()=>snapshotApprovalReviewerBinding({...old,receiptBinding:invalid as typeof terms})).toThrow();
+  });
   it("snapshots one explicit immutable configuration and derives bounded deadlines", () => {
     const rulePattern = ["pnpm", "test"] as [string, ...string[]];
     const config = createPermissionConfig({

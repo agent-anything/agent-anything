@@ -2,6 +2,7 @@ import type { ActionExecutionObserver, ActionExecutionNotification } from "@agen
 import type { InspectionJson } from "../records/index.js";
 import type { InspectionRecorder } from "../recording/index.js";
 import { inspectionLink } from "./ProviderInspectionAdapter.js";
+import {createHash} from "node:crypto";
 
 export class ActionExecutionInspectionAdapter implements ActionExecutionObserver {
   constructor(private readonly recorder: InspectionRecorder) {}
@@ -14,6 +15,16 @@ export class ActionExecutionInspectionAdapter implements ActionExecutionObserver
         links: [inspectionLink("contains", run, action), ...(value.parentRunAction ? [inspectionLink("materializes", r.ref("runtime", "action", value.parentRunAction.id, value.runId), action)] : [])],
         contents: [{ name: "Prepared subject", stage: "prepared_subject", class: "execution", mediaType: "application/json", value: value.subject as unknown as InspectionJson }],
       });
+    } else if(value.kind==="attempt_observed"){
+      const attempt=r.ref("action-execution","attempt",value.actionId+":"+value.attemptId,value.runId);
+      r.offer({subject:attempt,occurredAt:value.occurredAt,payload:{kind:"event",name:"action.attempt.observed",sequence:null,code:value.code},
+        links:[inspectionLink("contains",action,attempt)],contents:[{name:"Original attempt observation",stage:"observed",class:"execution",
+          mediaType:"application/json",value:{attemptId:value.attemptId,disposition:value.status,evidenceCount:value.evidenceRefs.length}}]});
+      for(const receipt of value.evidenceRefs){
+        const basis=r.ref("action-execution","event","observation:"+createHash("sha256").update(receipt).digest("hex"),value.runId);
+        r.offer({subject:basis,occurredAt:value.occurredAt,payload:{kind:"event",name:"action.attempt.observation_source",sequence:null,code:null},
+          links:[inspectionLink("observes",basis,attempt)]});
+      }
     } else if (value.kind === "assessment") {
       r.offer({ subject: action, occurredAt: value.occurredAt, payload: { kind: "execution", phase: value.permissionStatus === "approval_required" ? "pending" : "started", executionKind: "assessment", status: value.permissionStatus ?? value.policyStatus, code: null, effectCertainty: null }, contents: [{ name: "Assessment disposition", stage: "assessed", class: "execution", mediaType: "application/json", value: value as unknown as InspectionJson }] });
     } else if (value.kind === "settled") {

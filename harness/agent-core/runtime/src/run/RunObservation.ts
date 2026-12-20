@@ -13,6 +13,7 @@ export interface RunObservationLowerRef {
 }
 
 export type RunObservationPayload =
+  | { readonly kind:"work_change";readonly disposition:import("../execution-coordinator/WorkArrangementPort.js").WorkChangeDisposition }
   | { readonly kind: "plan_update"; readonly result: PlanUpdateOutcome }
   | { readonly kind: "handoff"; readonly status: "applied" | "rejected"; readonly code: string | null }
   | { readonly kind: "operation"; readonly result: OperationResult; readonly toolResult: ToolResult | null }

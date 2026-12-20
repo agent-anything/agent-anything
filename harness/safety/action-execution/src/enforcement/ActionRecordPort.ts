@@ -58,7 +58,7 @@ export interface ActionSettlementRecord {
   readonly preparationFailure?: {readonly owner: string; readonly code: string; readonly message: string};
   readonly reconciliation?: {
     readonly intentRecordId: string;
-    readonly status: "settled" | "unknown";
+    readonly status: "settled" | "observed_effect" | "unknown";
     readonly evidenceRefs: readonly string[];
     readonly code: string | null;
   };
@@ -99,7 +99,9 @@ export interface ActionAttemptReconciliationPort {
     readonly intent: ActionDispatchIntent;
     readonly preparation: ActionPreparationRecord;
   }): Promise<
+    | null // No observer is bound to this original registration; no observation took place.
     | {readonly status: "settled"; readonly result: SandboxExecutionResult; readonly evidenceRefs: readonly string[]}
+    | {readonly status: "observed_effect"; readonly attempt: SandboxExecutionRequest["attempt"]; readonly code: string; readonly evidenceRefs: readonly string[]}
     | {readonly status: "unknown"; readonly code: string; readonly evidenceRefs: readonly string[]}
   >;
 }

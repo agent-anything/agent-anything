@@ -15,6 +15,7 @@ type Prepare=HelarcNativeTaskExecutionPorts["prepare"];
 export interface HelarcNativeTaskCompositionPorts extends Omit<HelarcNativeTaskExecutionPorts,"prepare"|"interruptPreparation"|"interpret"|"validateOriginalInput"|"validateDelivery"|"validateMaterials"|"observe"|"inputRepreparation"> {
   readonly observe:(...args:[...Parameters<HelarcNativeTaskExecutionPorts["observe"]>,import("../run/presentation/HelarcNativePreview.js").HelarcNativePreviewObserver])=>ReturnType<HelarcNativeTaskExecutionPorts["observe"]>;
   readonly preparations:HelarcTaskExecutionComposition["preparations"];
+  readonly workChangeScope?:HelarcNativeTaskInputPorts["workChangeScope"];
   readonly conditions:(...args:Parameters<Prepare>)=>Promise<HelarcNativeTaskInputPorts["conditions"]>;
   readonly authorizeImport:NonNullable<HelarcNativeTaskInputPorts["authorizeImport"]>;
   readonly auxiliary:readonly ModelPurposeParticipants[];
@@ -69,7 +70,7 @@ function compose(binding:HelarcNativeTaskModelBinding,ports:HelarcNativeTaskComp
       prepare:async(...args:Parameters<NonNullable<HelarcNativeTaskExecutionPorts["inputRepreparation"]>["prepare"]>)=>{
         const selected=await ports.inputPreparation.replacement!.prepare(...args);
         if(!compositions.some(c=>digest(c)===digest(selected.activity.composition)))throw new TypeError("native_replacement_composition_changed");
-        binding.requestBound(args[0].runId,selected.prepared.binding.requestId,binding.controller.createCallableCatalog(args[0].toolExposure,args[0].planLimits,args[0].plan!==null));
+        binding.requestBound(args[0].runId,selected.prepared.binding.requestId,{bindings:selected.prepared.binding.catalog.map(c=>c.binding)});
         const retained=await ports.retainTransport(selected,args[0],args[1]);
         if(digest(retained.activity)!==digest(selected.activity))throw new TypeError("native_replacement_transport_changed");
         return retained;
@@ -98,16 +99,16 @@ function compose(binding:HelarcNativeTaskModelBinding,ports:HelarcNativeTaskComp
       const restored=await ports.inputPreparation.restore(input,context);
       if(restored){
         if(digest(restored.activity.composition)!==digest(composition))throw new TypeError("helarc_native_task_restored_composition_changed");
-        binding.requestBound(input.runId,restored.prepared.binding.requestId,binding.controller.createCallableCatalog(input.toolExposure,input.planLimits,input.plan!==null));
+        binding.requestBound(input.runId,restored.prepared.binding.requestId,{bindings:restored.prepared.binding.catalog.map(c=>c.binding)});
         const retained=await ports.retainTransport(restored,input,context);
         if(digest(retained.activity)!==digest(restored.activity))throw new TypeError("helarc_native_task_arrangement_changed");
         return retained;
       }
       const arranged=await prepare(input,{journal:ports.journal,composition,controller:binding.controller,environment:binding.environment(input.runId),
-        conditions:await ports.conditions(input,context),authorizeImport:ports.authorizeImport,contextSelections:ports.contextSelections});
-      binding.requestBound(input.runId,arranged.prepared.binding.requestId,binding.controller.createCallableCatalog(input.toolExposure,input.planLimits,input.plan!==null));
+        conditions:await ports.conditions(input,context),authorizeImport:ports.authorizeImport,contextSelections:ports.contextSelections,workChangeScope:ports.workChangeScope});
       const selected=await ports.inputPreparation.select(arranged,input,context),retained=await ports.retainTransport(selected,input,context);
       if(digest(retained.activity)!==digest(arranged.activity))throw new TypeError("helarc_native_task_arrangement_changed");
+      binding.requestBound(input.runId,retained.prepared.binding.requestId,{bindings:retained.prepared.binding.catalog.map(c=>c.binding)});
       return retained;
     }})};
 }

@@ -88,6 +88,8 @@ export {
   APPROVAL_INTERACTION_PROTOCOL,
   createApprovalInteractionPresentation,
   createApprovalInteractionProtocol,
+  SINGLE_ANSWER_APPROVAL_PROTOCOL,
+  createSingleAnswerApprovalProtocol,
   type ApprovalInteractionHandlers,
   type ApprovalInteractionProtocol,
   type ApprovalInteractionResolution,

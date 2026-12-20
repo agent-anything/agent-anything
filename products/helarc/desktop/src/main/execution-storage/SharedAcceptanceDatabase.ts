@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import {activityToken, type SharedAcceptancePart, type SharedAcceptanceProposal, type SharedAcceptanceReceipt} from "@agent-anything/agent-runtime/activity";
+import {activityToken, type SharedDispatchAcquisition, type SharedAcceptancePart, type SharedAcceptanceProposal, type SharedAcceptanceReceipt} from "@agent-anything/agent-runtime/activity";
 import {modelInputValueDigest} from "@agent-anything/model-interaction/input";
 
 export const SHARED_ACCEPTANCE_SCHEMA = `
@@ -13,7 +13,7 @@ export interface SharedAcceptanceParticipant {
   /** Complete and protect bodies outside the common transaction; return bounded immutable references. */
   prepare(part: SharedAcceptancePart, proposal: SharedAcceptanceProposal): unknown;
   /** Validate and mutate only this participant's state; no I/O or unbounded semantic processing. */
-  apply(prepared: unknown, proposal: SharedAcceptanceProposal): void;
+  apply(prepared: unknown, proposal: SharedAcceptanceProposal): void | {readonly dispatch:"first"|"historical"};
   /** Cross-part postconditions after all owners applied, before the common commit. */
   validate?(prepared:unknown,proposal:SharedAcceptanceProposal):void;
 }
@@ -32,10 +32,16 @@ export class SharedAcceptanceDatabase {
     }
   }
   accept(proposal: SharedAcceptanceProposal): SharedAcceptanceReceipt {
+    return this.commit(proposal,false).receipt;
+  }
+  acquireDispatch(proposal:SharedAcceptanceProposal):SharedDispatchAcquisition{
+    return this.commit(proposal,true);
+  }
+  private commit(proposal:SharedAcceptanceProposal,forDispatch:boolean):SharedDispatchAcquisition{
     [proposal.id,proposal.scope,proposal.actor].forEach(activityToken);
     if (!Array.isArray(proposal.parts) || !proposal.parts.length || proposal.parts.length > 64) throw new TypeError("acceptance_parts_invalid");
     const digest = this.measure("digest",()=>modelInputValueDigest(proposal)), prior = this.query(proposal.id);
-    if (prior) {this.same(prior,digest); return prior;}
+    if (prior) {this.same(prior,digest); return {receipt:prior,acquired:false};}
     let prepared: {participant:SharedAcceptanceParticipant;value:unknown}[];
     try {
       prepared = this.measure("prepare",()=>proposal.parts.map(part => {
@@ -45,23 +51,28 @@ export class SharedAcceptanceDatabase {
       }));
     } catch (error) {
       if (!(error instanceof SharedAcceptanceRejection)) throw error;
-      return this.db.transaction(() => this.record(proposal,digest,error))();
+      return {receipt:this.db.transaction(() => this.record(proposal,digest,error))(),acquired:false};
     }
     return this.measure("transaction",()=>this.db.transaction(() => {
       const old = this.query(proposal.id);
-      if (old) {this.same(old,digest); return old;}
-      let rejection: SharedAcceptanceRejection | null = null;
+      if (old) {this.same(old,digest); return {receipt:old,acquired:false};}
+      let rejection: SharedAcceptanceRejection | null = null,acquired=false;
       try {
         // Savepoint rolls back participant changes while the outer transaction records a known rejection.
         this.db.transaction(() => {
-          for (const part of prepared) this.measure(`apply.${part.participant.owner}`,()=>part.participant.apply(part.value,proposal));
+          let intents=0;
+          for (const part of prepared){
+            const result=this.measure(`apply.${part.participant.owner}`,()=>part.participant.apply(part.value,proposal));
+            if(result){intents++;acquired=result.dispatch==="first";}
+          }
+          if(forDispatch&&intents!==1)throw new SharedAcceptanceRejection(proposal.actor,"one_dispatch_intent_required");
           for (const part of prepared) this.measure(`validate.${part.participant.owner}`,()=>part.participant.validate?.(part.value,proposal));
         })();
       } catch (error) {
         if (!(error instanceof SharedAcceptanceRejection)) throw error;
         rejection = error;
       }
-      return this.record(proposal,digest,rejection);
+      return {receipt:this.record(proposal,digest,rejection),acquired:forDispatch&&!rejection&&acquired};
     })());
   }
   query(id: string): SharedAcceptanceReceipt | null {

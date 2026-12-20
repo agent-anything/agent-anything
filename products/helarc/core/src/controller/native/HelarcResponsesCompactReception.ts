@@ -1,3 +1,4 @@
+import {freezeNativeInputUse} from "./HelarcNativeInputUse.js";
 import {modelInputValueDigest as digest,assessInputCapacity} from "@agent-anything/model-interaction/input";
 import {containsMaterialRange,type MaterialCustodyPort,type MaterialAccessDescription,type MaterialReadPage,type MaterialHold,type MaterialAccessAdmission} from "@agent-anything/context/custody";
 import type {RepresentationCatalogPort,RepresentationRecord,RepresentationJudgment} from "@agent-anything/context/representation";
@@ -112,8 +113,8 @@ export async function prepareHelarcResponsesCompactReception(i:HelarcResponsesCo
     groups:realized.groups.map(g=>({...g,holds:g.holds.map(id=>{const mappedId=mapped.get(id);if(!mappedId)throw new TypeError("compact_reception_hold_unmapped");return mappedId;})}))});
   const body={...JSON.parse(original.wire.body),input:realized.items};
   const continuity={...original.continuity,conditions:{...original.continuity.conditions,reestablish:true,basis:`Qualified compact reception ${method.assessment.id}`}};
-  const selected:HelarcRetainedNativeInput={kind:"helarc_native_input",manifest,
-    ...realizeHelarcNativeInput(manifest,{body:JSON.stringify(body),digest:digest(body)},continuity),workingSources:realized.workingSources};
+  const selected:HelarcRetainedNativeInput=freezeNativeInputUse({kind:"helarc_native_input",manifest,
+    ...realizeHelarcNativeInput(manifest,{body:JSON.stringify(body),digest:digest(body)},continuity),workingSources:realized.workingSources});
   const measurement=i.measurement?await (()=>{
     if(!p.measurement)throw new TypeError("compact_reception_measurement_unavailable");
     if(!receivingActivity||receivingActivity.scope.activityId!==i.activityId||receivingActivity.scope.runId!==scope.runId||

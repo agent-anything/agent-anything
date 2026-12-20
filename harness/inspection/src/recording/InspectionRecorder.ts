@@ -71,6 +71,7 @@ export class InspectionRecorder {
       }
       if (reply.kind === "health_ack") { this.coverage = reply.coverage; this.healthRevision = Math.max(this.healthRevision, reply.revision); this.healthFlight = false; this.scheduleHealth(); }
       if (reply.kind === "capture_ack") this.coverage=reply.coverage;
+      if (reply.kind === "attempt_projection_schedule_ack") {this.completions.get(reply.id)?.(reply.coverage);this.completions.delete(reply.id);}
       if (reply.kind === "flushed") { this.coverage = reply.coverage; this.completions.get(reply.id)?.(reply.coverage); this.completions.delete(reply.id); }
       if (reply.kind === "flush_rejected") { this.completions.get(reply.id)?.(null, reply.code); this.completions.delete(reply.id); }
     });
@@ -294,6 +295,16 @@ export class InspectionRecorder {
     this.healthTimer.unref();
   }
   private post(message: RecorderCommand): void { try { this.worker.postMessage(message); } catch { this.fail("inspection_worker_failed"); } }
+  /** Scope: this recorder's derived attempt index only. Has no effect on admission or capture. */
+  async scheduleAttemptProjection(enabled:boolean):Promise<void>{
+    if(typeof enabled!=="boolean"||this.closed||this.failure||this.completions.size>=16)throw Error("attempt_projection_scheduler_unavailable");
+    const id=++this.requestId;
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>{this.completions.delete(id);reject(Error("attempt_projection_schedule_unconfirmed"));},2000);
+      this.completions.set(id,result=>{clearTimeout(timeout);if(result)resolve();else reject(Error("attempt_projection_scheduler_unavailable"));});
+      this.post({kind:"attempt_projection_schedule",id,enabled});
+    });
+  }
   private fail(code: string): void {
     if (this.failure) return;
     this.failure = code;

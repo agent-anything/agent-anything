@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./src/index.ts",
   "exports": {
+    "./registration-peer": {
+      "types": "./fixtures/registration-peer.d.mts",
+      "import": "./fixtures/registration-peer.mjs"
+    },
     ".": {
       "types": "./src/index.ts",
       "import": "./dist/index.js"
@@ -32,6 +36,8 @@
     }
   },
   "files": [
+    "fixtures/registration-peer.mjs",
+    "fixtures/registration-peer.d.mts",
     "dist"
   ],
   "scripts": {

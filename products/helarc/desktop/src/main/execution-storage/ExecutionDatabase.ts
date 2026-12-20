@@ -1,4 +1,6 @@
 import Database from "better-sqlite3";
+import {matchesHostReplyRequest,originalHostReplyReceipt} from "@agent-anything/host/transport";
+import {humanReplyFamily} from "../run/HelarcHumanReplyProtocol.js";
 import {RESPONSES_COMPACT_METHOD} from "@agent-anything/provider-integrations/native";
 import {EXECUTION_ADMISSION_RESOLUTION_SCHEMA, type ExecutionAdmissionResolution} from "./ExecutionAdmissionResolution.js";
 import {activityCommandReceipt} from "@agent-anything/agent-runtime/activity";
@@ -13,6 +15,9 @@ import {contextDeliveryFactSource,contextDeliveryFact,inputSupplyFactSource} fro
 import {validateRetainedExecutionAdmission,originalPreparationLimitation} from "./HelarcExecutionAdmissionValidation.js";
 import {ActivityHandoffDatabase, ACTIVITY_HANDOFF_SCHEMA} from "./ActivityHandoffDatabase.js";
 import {SharedAcceptanceDatabase, SHARED_ACCEPTANCE_SCHEMA} from "./SharedAcceptanceDatabase.js";
+import {reportReception,reportTextDigest,retainReportPublication,type ReportReception,type RetainedReportDecision} from "@agent-anything/agent-runtime/delegation";
+import {ReportPurposeDatabase,REPORT_PURPOSE_SCHEMA} from "./ReportPurposeDatabase.js";
+import {OriginalReplyIndex,ORIGINAL_REPLY_INDEX_SCHEMA} from "./OriginalReplyIndex.js";
 import {reportRecipientAdmission} from "./ReportRecipientAdmission.js";
 import {ContextFoundationRecords,CONTEXT_FOUNDATION_FACT_SCHEMA} from "./ContextFoundationRecords.js";
 import {MaterialCustodyDatabase,MATERIAL_CUSTODY_SCHEMA} from "./MaterialCustodyDatabase.js";
@@ -55,7 +60,7 @@ import {
   type FileMaterialStoreCommand, type FileMaterialStoreValue,
 } from "./ExecutionStoreProtocol.js";
 
-const FORMAT = 50;
+const FORMAT = 51;
 const ADDITIONS=PROTOCOL_EXECUTION_SCHEMA+MATERIAL_DELIVERY_SCHEMA;
 const FORMAT_43_SCHEMA = `
 CREATE TABLE store (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, generation INTEGER NOT NULL);
@@ -124,14 +129,16 @@ const RETENTION_INDEXES="CREATE INDEX protocol_effects_activity ON protocol_effe
 const FORMAT_48_SCHEMA=FORMAT_47_SCHEMA+EXECUTION_ADMISSION_RESOLUTION_SCHEMA+RETENTION_INDEXES;
 const FORMAT_49_SCHEMA=FORMAT_48_SCHEMA+PROTOCOL_ADMISSION_SCHEMA;
 const FORMAT_50_ADDITIONS=PROTOCOL_USAGE_ACCESS_SCHEMA+ACTIVITY_RECONSIDERATION_ACCESS_SCHEMA+MATERIAL_DELIVERY_ACCESS_SCHEMA+CONTEXT_SELECTION_ACCESS_SCHEMA;
-const SCHEMA=FORMAT_49_SCHEMA+FORMAT_50_ADDITIONS;
+const FORMAT_50_SCHEMA=FORMAT_49_SCHEMA+FORMAT_50_ADDITIONS;
+const FORMAT_51_ADDITIONS=REPORT_PURPOSE_SCHEMA+ORIGINAL_REPLY_INDEX_SCHEMA+"CREATE TABLE reply_index_backfill(id INTEGER PRIMARY KEY CHECK(id=1));";
+const SCHEMA=FORMAT_50_SCHEMA+FORMAT_51_ADDITIONS;
 const schemaManifests=new Map<number,unknown>();
 function supportedSchema(format:number):unknown {
-  if(![43,44,45,46,47,48,49,50].includes(format))throw new ExecutionStoreError("execution_store_format_invalid");
+  if(![43,44,45,46,47,48,49,50,51].includes(format))throw new ExecutionStoreError("execution_store_format_invalid");
   let manifest=schemaManifests.get(format);
   if(!manifest){
     const reference=new Database(":memory:");
-    try{reference.exec(format===43?FORMAT_43_SCHEMA:format===44?FORMAT_44_SCHEMA:format===45?FORMAT_45_SCHEMA:format===46?FORMAT_46_SCHEMA:format===47?FORMAT_47_SCHEMA:format===48?FORMAT_48_SCHEMA:format===49?FORMAT_49_SCHEMA:SCHEMA);manifest=reference.prepare("SELECT name,type,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();schemaManifests.set(format,manifest);}
+    try{reference.exec(format===43?FORMAT_43_SCHEMA:format===44?FORMAT_44_SCHEMA:format===45?FORMAT_45_SCHEMA:format===46?FORMAT_46_SCHEMA:format===47?FORMAT_47_SCHEMA:format===48?FORMAT_48_SCHEMA:format===49?FORMAT_49_SCHEMA:format===50?FORMAT_50_SCHEMA:SCHEMA);manifest=reference.prepare("SELECT name,type,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();schemaManifests.set(format,manifest);}
     finally{reference.close();}
   }
   return manifest;
@@ -151,6 +158,8 @@ export class ExecutionDatabase {
   private readonly contextMaterials: ContextMaterialDatabase;
   private readonly contextPreparations: ContextPreparationDatabase;
   private readonly activityHandoffs: ActivityHandoffDatabase;
+  private readonly reportPurposes:ReportPurposeDatabase;
+  private readonly replyIndex:OriginalReplyIndex;
   private readonly sharedAcceptance: SharedAcceptanceDatabase;
   private readonly contextFoundationRecords:ContextFoundationRecords;
   private readonly materialCustody:MaterialCustodyDatabase;
@@ -265,9 +274,11 @@ export class ExecutionDatabase {
       this.inputUsage=new ModelInputUsageDatabase(this.contextFoundationRecords,
         id=>this.activityHandoffs.command({kind:"read_stage",requestId:id}).activityValue as import("@agent-anything/agent-runtime/activity").ActivityStageState|null,
         id=>this.activityHandoffs.command({kind:"read_path",pathId:id}).activityValue as import("@agent-anything/agent-runtime/activity").ActivityPathState|null);
+      this.reportPurposes=new ReportPurposeDatabase(data,id=>this.readRunControl(id),h=>this.originalReportReceptionAuthority(h));
+      this.replyIndex=new OriginalReplyIndex(data);
       this.sharedAcceptance = new SharedAcceptanceDatabase(data,[this.activityHandoffs.acceptanceParticipant(),this.materialCustody.participant(),this.representations.participant(),...this.contextSelections.participants(),this.contextPolicy.participant(),this.inputSupplies.participant(),this.inputUsage.participant(),this.protocolExecution.participant(),this.materialDeliveries.participant(),
         reportRecipientAdmission(id=>this.readRunControl(id),id=>this.activityHandoffs.command({kind:"read_fact",id}).activityValue as import("@agent-anything/agent-runtime/activity").ActivityPublishedFact|null,
-          (...args)=>this.materialCustody.withdrawGrant(...args))],
+          (...args)=>this.materialCustody.withdrawGrant(...args),(child,parent)=>this.acceptsReportRecipient(child,parent))],
         (phase,work)=>this.timed(`shared_acceptance.${phase}`,work));
       this.materialTransfers=new RunMaterialTransfers(this.contextMaterials,this.materialCustody,this.sharedAcceptance,runId=>{
         const head=this.readLatestOwner("run",runId);return head?.kind==="run"?head.value:null;
@@ -285,9 +296,9 @@ export class ExecutionDatabase {
       })();
       if(!fresh){
         const version=data.prepare("SELECT version FROM store WHERE id=1").get() as {version:number}|undefined;
-        if(version?.version===43||version?.version===44||version?.version===45||version?.version===46||version?.version===47||version?.version===48||version?.version===49){
+        if(version?.version===43||version?.version===44||version?.version===45||version?.version===46||version?.version===47||version?.version===48||version?.version===49||version?.version===50){
           this.validateSchema(version.version);
-          data.transaction(()=>{data!.exec((version.version===43?ADDITIONS:"")+(version.version<45?PROTOCOL_EVIDENCE_SCHEMA:"")+(version.version<46?PROTOCOL_RECONCILIATION_SCHEMA:"")+(version.version<47?MEMBERSHIP_INDEX:"")+(version.version<48?EXECUTION_ADMISSION_RESOLUTION_SCHEMA+RETENTION_INDEXES:"")+(version.version<49?PROTOCOL_ADMISSION_SCHEMA:"")+FORMAT_50_ADDITIONS);data!.prepare("UPDATE store SET version=? WHERE id=1").run(FORMAT);this.validateSchema();})();
+          data.transaction(()=>{data!.exec((version.version===43?ADDITIONS:"")+(version.version<45?PROTOCOL_EVIDENCE_SCHEMA:"")+(version.version<46?PROTOCOL_RECONCILIATION_SCHEMA:"")+(version.version<47?MEMBERSHIP_INDEX:"")+(version.version<48?EXECUTION_ADMISSION_RESOLUTION_SCHEMA+RETENTION_INDEXES:"")+(version.version<49?PROTOCOL_ADMISSION_SCHEMA:"")+(version.version<50?FORMAT_50_ADDITIONS:"")+FORMAT_51_ADDITIONS);data!.prepare("INSERT INTO reply_index_backfill VALUES (1)").run();data!.prepare("UPDATE store SET version=? WHERE id=1").run(FORMAT);this.validateSchema();})();
         }
       }
       this.validateSchema();
@@ -299,6 +310,13 @@ export class ExecutionDatabase {
         const next = row.generation + 1;
         data!.prepare("UPDATE store SET generation=? WHERE id=1").run(next);
         return next;
+      })();
+      if(data.prepare("SELECT id FROM reply_index_backfill WHERE id=1").get())data.transaction(()=>{
+        for(const member of data!.prepare("SELECT run_id FROM run_tree_members").iterate() as Iterable<{run_id:string}>){
+          const latest=this.readLatestOwner("run",member.run_id);
+          if(latest?.kind==="run"&&!latest.value.state.settlement&&latest.value.control.interactions.records.length)this.indexReplyHead(latest.value);
+        }
+        data!.prepare("DELETE FROM reply_index_backfill WHERE id=1").run();
       })();
     } catch (error) {
       data?.close();
@@ -382,6 +400,25 @@ export class ExecutionDatabase {
   contextMaterialCommand(generation: number, command: ContextMaterialCommand): ContextMaterialValue {
     this.assertOwner(generation);
     if(command.kind==="search_scope")return {legacy:this.contextMaterials.searchFrontier(command.runId),custody:this.materialCustody.searchFrontier()};
+    if(command.kind==="receive_published_report")return this.data.transaction(():ContextMaterialValue=>{
+      const parent=this.readLatestOwner("run",command.parent);
+      const result=parent?.kind==="run"&&parent.value.control.descendantTransfers.find(t=>t.childRunId===command.child)?.result;
+      if(!result||!result.publication||!equal(result.ref,command.result)||result.publication.audience.parent!==command.parent||
+        result.publication.audience.child!==command.child)throw new TypeError("report_original_publication_required");
+      const refs=result.publication.parts.flatMap(p=>p.kind==="material"?[p.reference]:[]);
+      const id=`${result.ref.id}:published-materials`,source={id:id+":recipient",runId:command.parent,owner:"helarc.report-recipient"},
+        fact={id:id+":accepted",sourceId:source.id,ref:{owner:source.owner,kind:"accepted_material_transfer",id,revision:result.ref.revision}};
+      const old=this.activityHandoffs.command({kind:"read_fact",id:fact.id}).activityValue;
+      if(old){if(!equal(old,fact))throw new TypeError("report_recipient_receipt_conflict");
+        return {kind:"report_reception",status:"accepted"};}
+      const control=this.readRunControl(command.parent);
+      if(!control)throw new TypeError("report_recipient_control_unavailable");
+      if(control.terminal||control.cancelled)return {kind:"report_reception",status:"closed"};
+      this.materialTransfers.accept({id,sourceRunId:command.child,recipientRunId:command.parent,references:refs,basis:{kind:"result",id:result.ref.revision}});
+      this.activityHandoffs.command({kind:"register_fact_source",source});
+      this.activityHandoffs.command({kind:"publish_fact",fact});
+      return {kind:"report_reception",status:"accepted"};
+    })();
     return this.timed(`context_material.${command.kind}`, () => this.contextMaterials.command(command));
   }
   takeContextMaterialObservations() {return this.contextMaterials.takeObservations();}
@@ -433,6 +470,10 @@ export class ExecutionDatabase {
 
   querySharedAcceptance(generation: number, id: string) {this.assertOwner(generation); return this.sharedAcceptance.query(id);}
   takeActivityObservations() {return this.closed ? [] : this.activityHandoffs.takeObservations();}
+  acquireSharedDispatch(generation:number,proposal:import("@agent-anything/agent-runtime/activity").SharedAcceptanceProposal) {
+    this.assertOwner(generation);
+    return this.timed("dispatch_acceptance",()=>({dispatchAcquisition:this.sharedAcceptance.acquireDispatch(proposal)}));
+  }
   acceptShared(generation:number,proposal:import("@agent-anything/agent-runtime/activity").SharedAcceptanceProposal) {
     this.assertOwner(generation);
     return this.timed("shared_acceptance",()=>({acceptanceValue:this.sharedAcceptance.accept(proposal)}));
@@ -671,6 +712,120 @@ export class ExecutionDatabase {
     if (accepted && row?.closed === 1) throw new ExecutionStoreError("execution_admission_corrupt");
     return {rootRunId, intentId, status: accepted ? "accepted" : row?.closed === 1 ? "closed" : basis ? "prepared" : "unknown",
       acceptanceId: accepted ? initial.value.id : null};
+  }
+
+  private originalReportReceptionAuthority(h:ReportReception){
+    const first=this.readOwnerCommit(h.child+":commit:0"),a=first?.kind==="run"?first.value.admission:null,r=a?.delegationRequest;
+    if(!r||!equal(a?.reportReception,h)||!equal(r.ref,h.request)||r.origin.parent.run.id!==h.parent||
+      r.task.metadata.reportDisclosureRule!=="authorized_parts_v2"||!equal(r.task.metadata.reportReceptionAuthority,
+        {kind:"accept_requested_result",parent:h.parent,action:r.origin.parent.action.id,recipient:h.recipientId,
+          purpose:h.purpose,generation:h.generation,expectation:r.expectedResult.revision}))throw new TypeError("report_reception_authority_unconfirmed");
+    return modelInputValueDigest({request:r.ref,authority:r.task.metadata.reportReceptionAuthority});
+  }
+  private acceptsReportRecipient(child:string,parent:import("@agent-anything/context/custody").MaterialRecipient){
+    const admission=this.readOwnerCommit(child+":commit:0"),original=admission?.kind==="run"?admission.value.admission:null;
+    if(!original?.delegationRequest)return false;
+    if(original.delegationRequest.task.metadata.reportDisclosureRule===undefined)return true;
+    const h=this.reportPurposes.forChild(child);
+    return !!h&&equal(h,original.reportReception)&&h.parent===parent.runId&&h.recipientId===parent.recipient&&
+      h.purpose===parent.purpose&&this.reportPurposes.open(h);
+  }
+  pendingReportPurposes(generation:number,root:string,after:string|null){
+    this.assertOwner(generation);return this.reportPurposes.due(root,after,32);
+  }
+  selectReportPublication(generation:number,p:import("@agent-anything/agent-runtime/delegation").ReportPublication){
+    this.assertOwner(generation);return this.data.transaction(()=>this.reportPurposes.select(p))();
+  }
+  issueReportPurpose(generation:number,h:ReportReception){
+    this.assertOwner(generation);return this.data.transaction(()=>this.reportPurposes.issue(h))();
+  }
+  ackReportPurpose(generation:number,h:ReportReception,r:import("./ReportPurposeDatabase.js").ReportPurposeReceipt){
+    this.assertOwner(generation);this.data.transaction(()=>this.reportPurposes.confirm(h,r))();
+  }
+  reportSource(generation:number,child:string,decision?:RetainedReportDecision):RetainedReportDecision|null{
+    this.assertOwner(generation);token(child);
+    return this.data.transaction(()=>{
+      const h=this.reportPurposes.forChild(child);
+      if(!h)throw new TypeError("report_source_binding_missing");
+      const saved=this.reportPurposes.source<RetainedReportDecision>(child);
+      if(!decision)return saved;
+      const initial=this.readOwnerCommit(child+":commit:0"),head=this.readLatestOwner("run",child);
+      const original=initial?.kind==="run"?initial.value.admission?.delegationRequest:null;
+      const terminal=head?.kind==="run"?head.value.state.settlementCause?.ref:null;
+      if(!original||!terminal||!equal(original.ref,h.request))throw new TypeError("report_source_terminal_unconfirmed");
+      const a={parent:h.parent,child,requestId:h.request.id,requestRevision:h.request.revision,terminalId:terminal.id,
+        terminalRevision:terminal.revision,purpose:"task" as const};
+      const d=decision.kind==="publishable"?decision.publication:decision;
+      if(!equal(d.audience,a)||!equal(d.publisher,original.task.metadata.reportPublisher))throw new TypeError("report_source_scope_mismatch");
+      if(decision.kind==="publishable"){
+        const p=retainReportPublication(decision.publication,a),parts=p.parts.filter(x=>x.kind==="text");
+        if(p.format!=="authorized_parts_v2"||!Array.isArray(decision.texts)||decision.texts.length!==parts.length||
+          parts.some((x,i)=>typeof decision.texts[i]!=="string"||reportTextDigest(decision.texts[i]!)!==x.digest)||
+          p.narrativeDigest!==(parts.length?reportTextDigest(decision.texts.join("\n")):null))throw new TypeError("report_source_bytes_mismatch");
+      }else if(decision.kind==="source_only"){
+        for(const key of ["owner","kind","id","revision"] as const)token(decision.receipt[key]);
+      }else throw new TypeError("report_source_decision_invalid");
+      this.reportPurposes.retainSource(child,decision);
+      return decision;
+    })();
+  }
+
+  private indexReplyHead(head:import("@agent-anything/agent-runtime/execution-coordinator").RunCommit){
+    const first=head.admission?null:this.readOwnerCommit(head.state.run.id+":commit:0");
+    const admission=head.admission??(first?.kind==="run"?first.value.admission:null);
+    const product=admission?this.readProductRun(admission.lineage.root.id):null,b=product?.executionBindings;
+    const actorId=b&&typeof b==="object"&&"humanReplyPrincipal" in b?b.humanReplyPrincipal:null;
+    this.replyIndex.update(head,product&&typeof actorId==="string"?{actorId,threadId:product.sessionId}:null);
+  }
+  discoverOriginalReplies(scope:import("@agent-anything/host/transport").HostReplyScope,after:string|null,limit:number){
+    this.assertOwner(this.generation);token(scope.actorId);token(scope.threadId);
+    return this.replyIndex.page(scope,after,limit,target=>{
+      if(!this.permitsOriginalReply(scope,target))return false;
+      const head=this.readLatestOwner("run",target.runId);
+      if(head?.kind!=="run"||head.value.state.settlement||head.value.control.cancellation||head.value.state.cancellationRequest)return false;
+      const visited=new Set<string>();
+      for(let cursor=target.runId;;){
+        if(visited.has(cursor))throw new TypeError("reply_discovery_lineage_invalid");
+        visited.add(cursor);
+        const start=this.readOwnerCommit(cursor+":commit:0");
+        if(start?.kind!=="run"||!start.value.admission)return false;
+        const control=this.readRunControl(cursor);
+        if(!control||control.cancelled||control.terminal)return false;
+        const link=start.value.admission.lineage;if(link.kind!=="descendant")break;
+        cursor=link.parent.id;
+      }
+      return head.value.control.interactions.records.some(row=>!row.settlement&&!row.submission&&matchesHostReplyRequest(row.request.ref,target.request));
+    });
+  }
+  permitsOriginalReply(scope:import("@agent-anything/host/transport").HostReplyScope,
+    target:import("@agent-anything/host/transport").HostOriginalInteraction):boolean {
+    this.assertOwner(this.generation);token(scope.actorId);token(scope.threadId);token(target.runId);
+    const original=this.readOwnerCommit(target.runId+":commit:0");
+    if(!original)return false;
+    if(original.kind!=="run" || original.value.state.run.id!==target.runId || !original.value.admission)
+      throw new ExecutionStoreError("execution_records_corrupt");
+    const family=humanReplyFamily(target.request.protocol);
+    if(!family || family==="approval" && original.value.admission.config.permissions.reviewer?.kind!=="user")return false;
+    const product=this.readProductRun(original.value.admission.lineage.root.id),bindings=product?.executionBindings;
+    if(product?.sessionId!==scope.threadId || !bindings || typeof bindings!=="object" ||
+      !("humanReplyPrincipal" in bindings) || bindings.humanReplyPrincipal!==scope.actorId)return false;
+    const head=this.readLatestOwner("run",target.runId);
+    if(head?.kind!=="run" || head.value.state.run.id!==target.runId || head.value.control.interactions.runId!==target.runId)
+      throw new ExecutionStoreError("execution_records_corrupt");
+    return head.value.control.interactions.records.some(row=>matchesHostReplyRequest(target.request,row.request.ref));
+  }
+
+  readOriginalReply(scope:import("@agent-anything/host/transport").HostReplyScope,
+    target:import("@agent-anything/host/transport").HostOriginalSubmission) {
+    this.assertOwner(this.generation);token(scope.actorId);token(scope.threadId);token(target.runId);token(target.submissionId);
+    return this.timed("interaction.original-receipt",()=>{
+      const head=this.readLatestOwner("run",target.runId);
+      if(!head)return null;
+      if(head.kind!=="run"||head.value.control.interactions.runId!==target.runId||head.value.state.run.id!==target.runId)
+        throw new ExecutionStoreError("execution_records_corrupt");
+      try{return originalHostReplyReceipt(scope,target,head.value.control.interactions.records);}
+      catch(cause){throw new ExecutionStoreError("execution_records_corrupt",{cause});}
+    });
   }
 
   readRunControl(runId:string):import("./RunExecutionControl.js").RunExecutionControl|null {
@@ -1070,6 +1225,24 @@ export class ExecutionDatabase {
         return {admission, head: changed};
       });
       validateRunTreeCommit(commit, previous, members);
+      for(const run of commit.runs){
+        if(!run.admission)continue;
+        const r=run.admission.delegationRequest,h=run.admission.reportReception;
+        if(r?.task.metadata.reportDisclosureRule==="authorized_parts_v2"){
+          const link=run.admission.lineage,parent=members.find(m=>m.head.state.run.id===r.origin.parent.run.id);
+          if(!parent||!h||link.kind!=="descendant")throw new TypeError("report_reception_binding_missing");
+          const expected=reportReception(r,run.state.run.id,link.relation.id,parent.head.state.activeAgent.id);
+          if(!equal(expected,h))throw new TypeError("report_reception_binding_invalid");
+          this.reportPurposes.register(expected);
+        }else if(h)throw new TypeError("report_reception_not_bound");
+      }
+      const closed=commit.checkpoint.closedReportPurposes??[],oldClosed=previous?.checkpoint.closedReportPurposes??[];
+      if(closed.length<oldClosed.length||!equal(closed.slice(0,oldClosed.length),oldClosed))invalidReference();
+      for(const c of closed.slice(oldClosed.length)){
+        const h=this.reportPurposes.get(c.id);
+        if(!h||h.root!==rootRunId||h.child!==c.child||h.parent!==c.parent)throw new TypeError("report_purpose_close_scope_invalid");
+        this.reportPurposes.close(c.parent,c.id,{commitId:commit.id,revision:commit.revision});
+      }
       // Publication must not create a recovery basis that the bounded reader
       // cannot hydrate, even when each individual member fits on its own.
       this.contentEncoder.pack({commit, members}, this.contentScope);
@@ -1214,6 +1387,10 @@ export class ExecutionDatabase {
           id:lifetime.closedFactId,sourceId:lifetime.source.id,ref:{owner:"runtime",kind:"run_commit",id,revision:String(state.revision)}}});
         const before = previous?.kind === "run" ? previous.value.state.items.length : 0;
         for (const material of projectContextMaterials(value.value, before)) this.contextMaterials.publish(material, ownerId);
+        const prior=previous?.kind==="run"?previous.value:null,cur=value.value;
+        if((prior?.control.interactions.records.length||cur.control.interactions.records.length)&&
+          (!prior||prior.control.interactions.revision!==cur.control.interactions.revision||
+            !!prior.state.settlement!==!!cur.state.settlement||!!prior.control.cancellation!==!!cur.control.cancellation))this.indexReplyHead(cur);
         const request = value.value.admission?.delegationRequest;
         if (value.value.admission && !request) {
           const admission = this.readProductRun(ownerId), handoff = admission?.conversationHandoff;
@@ -1228,7 +1405,7 @@ export class ExecutionDatabase {
           const refs = snapshotContextMaterialRefs(taskInput?.material_refs ?? []);
           if (refs.length) this.materialTransfers.accept({id: `${request.ref.id}:materials`, sourceRunId: request.origin.parent.run.id,
             recipientRunId: ownerId, references: refs, basis: {kind: "assignment", id: request.ref.id}});
-          if (request.continuation) {
+          if (request.continuation && request.task.metadata.reportPublisher===undefined) {
             this.materialTransfers.inherit({id:`${request.ref.id}:continuation-materials`,sourceRunId:request.continuation.sourceChild.id,
               recipientRunId:ownerId,basis:{kind:"continuation",id:request.ref.id}});
           }
@@ -1238,8 +1415,35 @@ export class ExecutionDatabase {
           const refs = snapshotContextMaterialRefs(output?.materialRefs ?? []);
           const initial = this.readOwnerCommit(`${ownerId}:commit:0`);
           const delegation = initial?.kind === "run" ? initial.value.admission?.delegationRequest : null;
-          if (refs.length && delegation) this.materialTransfers.accept({id: `${ownerId}:result-materials`, sourceRunId: ownerId,
+          if (refs.length && delegation && delegation.task.metadata.reportPublisher===undefined) this.materialTransfers.accept({id: `${ownerId}:result-materials`, sourceRunId: ownerId,
             recipientRunId: delegation.origin.parent.run.id, references: refs, basis: {kind: "result", id: value.value.state.settlementCause.ref.id}});
+        }
+        const earlier=previous?.kind==="run"?previous.value.control.descendantTransfers:[];
+        for(const transfer of value.value.control.descendantTransfers){
+          const result=transfer.result,publication=result?.publication;
+          if(!result)continue;
+          const prior=earlier.find(t=>t.childRunId===transfer.childRunId)?.result;
+          if(prior){if(!equal(prior.ref,result.ref))invalidReference();continue;}
+          const child=this.readOwnerCommit(`${transfer.childRunId}:commit:0`);
+          const original=child?.kind==="run"?child.value.admission?.delegationRequest:null;
+          if(original?.task.metadata.reportDisclosureRule==="authorized_parts_v2"){
+            const source=this.reportPurposes.source<RetainedReportDecision>(transfer.childRunId);
+            const selection=this.reportPurposes.selection(transfer.childRunId);
+            const expected=source?.kind==="publishable"&&selection?.disposition.kind==="selected"?source.publication:undefined;
+            if(source?.kind==="publishable"&&(!selection||selection.publication!==modelInputValueDigest(source.publication)))invalidReference();
+            if(!source||!equal(result.request,original.ref)||original.origin.parent.run.id!==ownerId||
+              result.effects.status!=="not_disclosed"||result.evidence.totalCount||result.artifacts.totalCount||
+              result.terminal.failureDiagnostic||!expected&&(publication||result.narrative||transfer.narrative)||
+              expected&&!equal(expected,publication))invalidReference();
+          }else if(!publication&&original?.task.metadata.reportPublisher!==undefined)invalidReference();
+          if(!publication)continue;
+          const a=publication.audience,head=this.readLatestOwner("run",transfer.childRunId);
+          if(!original||!equal(original.task.metadata.reportPublisher,publication.publisher)||
+            !equal(original.ref,result.request)||original.origin.parent.run.id!==ownerId||a.parent!==ownerId||
+            a.child!==transfer.childRunId||head?.kind!=="run"||head.value.state.settlementCause?.ref.id!==a.terminalId||
+            head.value.state.settlementCause?.ref.revision!==a.terminalRevision)invalidReference();
+          // Selection is not recipient admission. receive_published_report checks the original
+          // publication and the recipient's current control in the grant transaction.
         }
       }
       return {recordId: id, revision: state.revision};
@@ -1366,6 +1570,13 @@ export class ExecutionDatabase {
             if (value.sandbox !== null || value.settlement.status !== "unknown_effect" ||
                 value.settlement.effectCertainty !== "unknown" || !value.settlement.reconciliationRequired ||
                 reconciliation.code !== value.settlement.causeRef) invalidReference();
+            token(reconciliation.code!);
+          } else if (reconciliation.status === "observed_effect") {
+            if (value.sandbox !== null || !reconciliation.evidenceRefs.length || value.settlement.status !== "partial" ||
+                value.settlement.effectCertainty !== "confirmed" || value.settlement.completionExtent !== "unknown" ||
+                !value.settlement.reconciliationRequired || value.settlement.payload!==null ||
+                value.settlement.attempts.at(-1)?.id!==intent.request.attempt.id ||
+                reconciliation.code!==value.settlement.causeRef) invalidReference();
             token(reconciliation.code!);
           } else if (reconciliation.status !== "settled" || value.sandbox === null || reconciliation.evidenceRefs.length === 0) invalidReference();
         }

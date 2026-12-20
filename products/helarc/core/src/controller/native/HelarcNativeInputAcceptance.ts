@@ -3,6 +3,7 @@ import { modelInputValueDigest } from "@agent-anything/model-interaction/input";
 import { assertNativeInputManifest, nativeInputSettings, resolveResponsesInputContinuity, responsesInputStore, validateDeepSeekChatInputGroups, validateOllamaChatInputGroups } from "@agent-anything/provider-integrations/native";
 import { OPENAI_RESPONSES, DEEPSEEK_CHAT_COMPLETIONS, OLLAMA_CHAT } from "@agent-anything/model-interaction/protocol";
 import {validateHelarcResponsesCompactionAgreement} from "./HelarcResponsesCompaction.js";
+import {assertNativeInputUse} from "./HelarcNativeInputUse.js";
 import {validateHelarcNativeWorkingSources} from "./HelarcNativeWorkingSources.js";
 
 export type {HelarcRetainedNativeInput,HelarcNativeResultPresentation} from "./HelarcRetainedNativeInput.js";
@@ -34,6 +35,7 @@ export function helarcNativeInputAcceptance(input: Omit<Parameters<typeof contex
 }) {
   const { native, scope, selection, inputHolds } = input, { manifest } = native;
   assertNativeInputManifest(manifest);
+  assertNativeInputUse(native);
   if(native.workingSources){
     const items=manifest.groups.flatMap(g=>g.items);
     validateHelarcNativeWorkingSources(native.workingSources,manifest.protocol.id!==OPENAI_RESPONSES.id&&items[0]?.role==="system"?items.slice(1):items);

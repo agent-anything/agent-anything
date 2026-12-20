@@ -1,4 +1,6 @@
 import type { RunLifecycleStatus } from "@agent-anything/agent-core/run";
+import {WorkArrangementLedger} from "./WorkArrangementLedger.js";
+import type {DelegatedWorkExecution,WorkDispatchClaim} from "./WorkArrangementPort.js";
 import {
   createDescendantRunLineage,
   createDescendantRunRelation,
@@ -227,6 +229,8 @@ interface CancellationRegistration {
 }
 
 export interface RunTreeCheckpoint {
+  readonly closedReportPurposes?:readonly {readonly parent:string;readonly child:string;readonly id:string}[];
+  readonly workArrangements?: import("./WorkArrangementLedger.js").WorkArrangementCheckpoint;
   readonly input: Omit<CreateRunTreeExecutionInput, "now">;
   readonly revision: number;
   readonly nodes: readonly (Readonly<MutableRunTreeNode> & {readonly runId: string})[];
@@ -237,6 +241,8 @@ export interface RunTreeCheckpoint {
 }
 
 export interface CreateRunTreeExecutionInput {
+  /** Absent only on original trees using the legacy arrangement rule. */
+  readonly workReadinessRule?: "owner_evidence_v2";
   readonly rootRunId: string;
   readonly startedAt: string;
   readonly deadlineAt: string;
@@ -248,6 +254,97 @@ export interface CreateRunTreeExecutionInput {
 }
 
 export class RunTreeExecution {
+  private workLedger: WorkArrangementLedger;
+  private readonly closedReportPurposes=new Map<string,{readonly parent:string;readonly child:string;readonly id:string}>();
+  closeReportPurpose(parent:string,h:import("../delegation/index.js").ReportReception){
+    const prior=this.closedReportPurposes.get(h.id);
+    if(parent!==h.parent||h.root!==this.input.rootRunId)throw new TypeError("report_close_scope_invalid");
+    const node=this.nodes.get(h.child),link=node?.lineage;
+    if(link?.kind!=="descendant"||link.parent.id!==parent||link.relation.id!==h.relationId)throw new TypeError("report_close_original_edge_missing");
+    if(prior)return;
+    const owner=this.nodes.get(parent);
+    if(!owner||owner.terminal||this.isCancellationRequested(parent))throw new TypeError("report_close_owner_not_active");
+    this.closedReportPurposes.set(h.id,{parent,child:h.child,id:h.id});this.projectionDirty=true;
+  }
+  get workRecordCount(){return this.workLedger.size;}
+  beginWorkObservation(runId:string,input:import("./WorkArrangementPort.js").WorkAttemptObservationRequest){
+    const node=this.nodes.get(runId);
+    if(!node||node.cancellation||node.terminal)throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,decision=this.workLedger.beginObservation(runId,input);
+    this.projectionDirty ||= this.workLedger.size!==before;
+    return {...decision,executorRunId:this.workLedger.originalExecutor(input.claim.work)};
+  }
+  finishWorkObservation(runId:string,input:import("./WorkArrangementPort.js").WorkAttemptObservationRequest,finding:import("./WorkArrangementPort.js").WorkAttemptFinding){
+    const before=this.workLedger.size,result=this.workLedger.finishObservation(runId,input,finding);
+    this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  workRecordsAfter(index:number){return this.workLedger.after(index);}
+  readWorkCondition(...args:Parameters<WorkArrangementLedger["readCondition"]>){return this.workLedger.readCondition(...args);}
+  observeWorkCondition(...args:Parameters<WorkArrangementLedger["observeCondition"]>){
+    if(!this.nodes.has(args[0]))throw new TypeError("work_arrangement_foreign_run");
+    const before=this.workLedger.size,result=this.workLedger.observeCondition(...args);
+    this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  readWorkDependencies(...args:Parameters<WorkArrangementLedger["readDependencies"]>){return this.workLedger.readDependencies(...args);}
+  registerWorkDependency(runId:string,use:import("@agent-anything/agent-core/run").WorkConditionUse,
+    attest:Parameters<WorkArrangementLedger["registerDependency"]>[2]){
+    const n=this.nodes.get(runId);
+    if(!n||n.cancellation||n.terminal)throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,result=this.workLedger.registerDependency(runId,use,attest);
+    this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  readWorkWithdrawal(runId:string,request:import("./WorkArrangementPort.js").WorkWithdrawalRequest["ref"]){
+    return this.workLedger.readWithdrawal(runId,request);
+  }
+  requestWorkWithdrawal(runId:string,input:import("./WorkArrangementPort.js").WorkWithdrawalRequest){
+    const node=this.nodes.get(runId);
+    if(!node||node.cancellation||node.terminal)throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,result=this.workLedger.requestWithdrawal(runId,input);
+    this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  workOrigin(runId:string,actionId:string){return this.workLedger.actionOrigin(runId,actionId);}
+  settleWorkSendRight(runId:string,claim:WorkDispatchClaim,withdrawal:import("./WorkArrangementPort.js").WorkWithdrawalRequest["ref"]|null){
+    const node=this.nodes.get(runId);
+    if(!node||node.cancellation||node.terminal)throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,result=this.workLedger.sendRight(runId,claim,withdrawal,
+      !withdrawal && this.input.workReadinessRule ? this.captureAuthorityBasis(runId) : undefined);
+    this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  readWorkChange(runId:string,ref:import("./WorkArrangementPort.js").WorkChangeProposal["ref"]){return this.workLedger.readChange(runId,ref);}
+  private matchesWorkDelegation(owner:string,execution:DelegatedWorkExecution){
+    const node=this.nodes.get(execution.executorRunId),link=node?.lineage;
+    return node?.relationKind==="delegation" && link?.kind==="descendant" && link.parent.id===owner &&
+      link.relation.id===execution.relationId && link.parentRunAction.id===execution.parentRunActionId;
+  }
+  private checkClaimExecutor(runId:string,input:WorkDispatchClaim){
+    const bound=this.workOrigin(runId,input.subject.action.id)?.work;
+    if(!bound || bound.run.id!==input.work.run.id || bound.id!==input.work.id || bound.revision!==input.work.revision)
+      throw new TypeError("work_claim_scope_invalid");
+  }
+  readWorkClaim(runId:string,input:WorkDispatchClaim){
+    this.checkClaimExecutor(runId,input);
+    return this.workLedger.readClaim(input);
+  }
+  entrustActionWork(origin:import("@agent-anything/agent-core/run").WorkConditionUse,actionId:string,execution?:DelegatedWorkExecution){
+    if(!this.nodes.has(origin.work.run.id))throw new TypeError("work_arrangement_foreign_run");
+    if(execution && !this.matchesWorkDelegation(origin.work.run.id,execution))throw new TypeError("work_execution_assignment_mismatch");
+    const before=this.workLedger.size;this.workLedger.entrust(origin,actionId,execution);this.projectionDirty ||= this.workLedger.size!==before;
+  }
+  proposeWorkChange(runId:string,input:import("./WorkArrangementPort.js").WorkChangeProposal,
+    assess:()=>import("./WorkArrangementLedger.js").WorkReplacementAssessment|null){
+    const node=this.nodes.get(runId);
+    if(!node || node.cancellation || node.terminal)throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,result=this.workLedger.propose(runId,input,assess);this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
+  claimWork(executorRunId:string,input:WorkDispatchClaim,preparation?:import("./WorkArrangementPort.js").WorkActionPreparation){
+    this.checkClaimExecutor(executorRunId,input);
+    const node=this.nodes.get(input.work.run.id);
+    const executor=this.nodes.get(executorRunId);
+    if(!node || node.cancellation || node.terminal || !executor || executor.cancellation || executor.terminal)
+      throw new TypeError("work_arrangement_run_closed");
+    const before=this.workLedger.size,result=this.workLedger.claim(input,preparation,
+      this.input.workReadinessRule ? this.captureAuthorityBasis(executorRunId) : undefined);this.projectionDirty ||= this.workLedger.size!==before;return result;
+  }
   readonly rootLineage: RootRunLineage;
 
   private readonly input: CreateRunTreeExecutionInput;
@@ -266,6 +363,7 @@ export class RunTreeExecution {
   private snapshot: RunTreeExecutionSnapshot;
 
   constructor(input: CreateRunTreeExecutionInput) {
+    this.workLedger=new WorkArrangementLedger(input.workReadinessRule);
     assertToken(input.rootRunId, "rootRunId");
     assertDateTime(input.startedAt, "startedAt");
     assertDateTime(input.deadlineAt, "deadlineAt");
@@ -302,7 +400,9 @@ export class RunTreeExecution {
     // still needs a projection revision identifying those changed owner facts.
     if (this.projectionDirty) this.commitProjectionChange(false);
     const {now: _now, ...input} = this.input;
-    return structuredClone({input, revision: this.revision, nodes: [...this.nodes].map(([runId, node]) => ({...node, runId})),
+    const workArrangements=this.workLedger.checkpoint();
+    return structuredClone({input, revision: this.revision,
+      ...(this.closedReportPurposes.size?{closedReportPurposes:[...this.closedReportPurposes.values()]}:{}), ...(workArrangements.length?{workArrangements}:{}),nodes: [...this.nodes].map(([runId, node]) => ({...node, runId})),
       resources: this.resources.checkpoint(), approvals: this.approvals.checkpoint(),
       cancellationRequestCount: this.cancellationRequestCount, latestCancellation: this.latestCancellation});
   }
@@ -313,6 +413,14 @@ export class RunTreeExecution {
     tree.resources = RunTreeResourceAccount.restore(saved.resources);
     tree.approvals = RunTreeApprovalAccount.restore(saved.approvals);
     tree.restoreNodes(saved);
+    for(const c of saved.closedReportPurposes??[]){
+      const link=tree.nodes.get(c.child)?.lineage;
+      assertToken(c.id,"report purpose");
+      if(link?.kind!=="descendant"||link.parent.id!==c.parent||tree.closedReportPurposes.has(c.id))throw new TypeError("report_close_scope_invalid");
+      tree.closedReportPurposes.set(c.id,{id:c.id,parent:c.parent,child:c.child});
+    }
+    tree.workLedger=WorkArrangementLedger.restore(saved.workArrangements??[],id=>tree.nodes.has(id),
+      (owner,execution)=>tree.matchesWorkDelegation(owner,execution),saved.input.workReadinessRule);
     tree.snapshot = tree.createSnapshot();
     return tree;
   }
@@ -867,13 +975,19 @@ export class RunTreeExecution {
     return false;
   }
 
-  private isDescendantOf(runId: string, ancestorRunId: string): boolean {
+  /** Return only the next hop of the accepted lineage; finding a route grants no authority. */
+  directBranchTo(ancestorRunId: string, runId: string): {relationId:string; childRunId:string}|null {
     let current = this.nodes.get(runId);
     while (current?.lineage.kind === "descendant") {
-      if (current.lineage.parent.id === ancestorRunId) return true;
+      if (current.lineage.parent.id === ancestorRunId) return {relationId:current.lineage.relation.id,childRunId:runId};
+      runId=current.lineage.parent.id;
       current = this.nodes.get(current.lineage.parent.id);
     }
-    return false;
+    return null;
+  }
+
+  private isDescendantOf(runId: string, ancestorRunId: string): boolean {
+    return this.directBranchTo(ancestorRunId,runId)!==null;
   }
 
   private requireParent(

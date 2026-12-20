@@ -2,6 +2,8 @@ import type {ModelCallableDefinition} from "@agent-anything/model-interaction";
 import type {ToolRevisionRef,ToolBindingRef} from "@agent-anything/tools/identity";
 
 export type HelarcModelCallableBinding =
+  | { readonly kind:"control";readonly callableName:"propose_work_change";readonly control:"propose_work_change";
+      readonly scope:import("./HelarcWorkChangeControl.js").HelarcWorkChangeScope }
   | {
       readonly kind: "tool";
       readonly callableName: string;

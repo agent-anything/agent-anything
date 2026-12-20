@@ -1,5 +1,4 @@
 import {
-  APPROVAL_INTERACTION_PROTOCOL,
   type ApprovalReviewRequest,
 } from "@agent-anything/permission";
 import type {
@@ -8,7 +7,7 @@ import type {
 } from "@agent-anything/host/transport";
 import type { HelarcMainSnapshot as MainSnapshot } from "./HelarcMainController.js";
 import type { HelarcAdditionalPermissionsSnapshot, HelarcApprovalReviewRequestSnapshot, HelarcHostCommandReceipt, HelarcInteractionRequestRefSnapshot, HelarcMainSnapshot as DesktopSnapshot, HelarcPendingInteractionSnapshot, HelarcProductPhaseSnapshot, HelarcRunStatusResponse, HelarcRunSnapshot } from "../shared/HelarcDesktopApi.js";
-import { HELARC_CLARIFICATION_PROTOCOL } from "@agent-anything/helarc/interaction";
+import {humanReplyFamily} from "./run/HelarcHumanReplyProtocol.js";
 
 export function projectHelarcDesktopSnapshot(snapshot: MainSnapshot): DesktopSnapshot {
   return {
@@ -532,7 +531,8 @@ function projectPendingInteraction(
     expiresAt: pending.expiresAt,
     blockingScope: pending.blockingScope,
   };
-  if (sameProtocol(pending.request.protocol, APPROVAL_INTERACTION_PROTOCOL)) {
+  const family=humanReplyFamily(pending.request.protocol);
+  if (family==="approval") {
     try {
       return {
         ...base,
@@ -545,7 +545,7 @@ function projectPendingInteraction(
       return { ...base, family: "unsupported", presentation: null };
     }
   }
-  if (sameProtocol(pending.request.protocol, HELARC_CLARIFICATION_PROTOCOL)) {
+  if (family==="clarification") {
     try {
       return {
         ...base,
@@ -635,13 +635,6 @@ function requireApprovalReviewRequest(value: unknown): ApprovalReviewRequest {
     throw new TypeError("Approval presentation is invalid.");
   }
   return value as unknown as ApprovalReviewRequest;
-}
-
-function sameProtocol(
-  left: { readonly owner: string; readonly kind: string; readonly revision: string },
-  right: { readonly owner: string; readonly kind: string; readonly revision: string },
-): boolean {
-  return left.owner === right.owner && left.kind === right.kind && left.revision === right.revision;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

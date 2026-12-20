@@ -20,6 +20,7 @@ import type { InvocationInterruptionContext } from "@agent-anything/agent-core/c
 
 export interface CreateHelarcHostPermissionCompositionInput {
   readonly preset: HelarcPermissionPreset;
+  readonly humanReceipt?: Extract<ApprovalReviewerBinding, {kind:"user"}>["receiptBinding"];
   readonly productRunId: string;
   readonly sessionId: string;
   readonly workspace: WorkspaceIdentity;
@@ -105,6 +106,7 @@ function resolveReviewer(
     return Object.freeze({
       bindingId: `${input.productRunId}:reviewer:user`,
       kind: "user",
+      ...(input.humanReceipt ? {receiptBinding:input.humanReceipt} : {}),
       descriptor: Object.freeze({
         id: "helarc-desktop-user-reviewer",
         kind: "user" as const,

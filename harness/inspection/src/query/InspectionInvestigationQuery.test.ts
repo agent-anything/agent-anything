@@ -4,22 +4,91 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { InspectionRecorder } from "../../dist/recording/index.js";
 import { InspectionQueryService } from "../../dist/query/index.js";
-import { ExecutionFlowInspectionAdapter } from "../../dist/adapters/index.js";
+import { ExecutionFlowInspectionAdapter,RunExecutionInspectionAdapter } from "../../dist/adapters/index.js";
 import { inspectionLink } from "../../dist/adapters/ProviderInspectionAdapter.js";
 import { createExecutionFlowDefinition, ExecutionFlowPath } from "@agent-anything/observability/execution-flow";
 
 const cleanups: (()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse()) await cleanup();});
-async function fixture() {
+async function fixture(name="Investigation") {
   const directory=mkdtempSync(join(tmpdir(),"inspection-investigation-"));
   cleanups.push(async()=>{if(!relative(tmpdir(),resolve(directory)).startsWith("inspection-investigation-"))throw new Error("Invalid cleanup target");rmSync(directory,{recursive:true,force:true});});
-  const recorder=await InspectionRecorder.create({root:directory,application:"test",name:"Investigation",policy:{revision:"test",enabled:true,definition:true,agent:true,provider:true,execution:true}});
+  const recorder=await InspectionRecorder.create({root:directory,application:"test",name,policy:{revision:"test",enabled:true,definition:true,agent:true,provider:true,execution:true}});
   const query=new InspectionQueryService(directory);cleanups.push(async()=>query.close());cleanups.push(async()=>recorder.flush(true));
   const snapshot=async()=>{await recorder.flush();return(await query.query({kind:"get_snapshot",sourceId:recorder.source.sourceId,datasetId:recorder.manifest.datasetId})).selection!;};
   return{recorder,query,snapshot};
 }
 
 describe("Investigation read projections",()=>{
+  it("Inspector contract input only: follows the original model call, owner revision and entrusted executor without packing all relations in one event",async()=>{
+    const {recorder:r,query,snapshot}=await fixture("Inspector contract input only");
+    const adapter=new RunExecutionInspectionAdapter(r),parent="parent",child="child",works=Array.from({length:96},(_,i)=>({run:{id:parent},id:"work-"+i,revision:"1"}));
+    const fact=(id:string)=>({owner:"evidence-owner",kind:"published",id,revision:"1"});
+    const call={owner:"runtime",kind:"model_call",id:"original-call",revision:"original-binding"},first=works[0]!;
+    adapter.observe({kind:"work_arrangement",runId:child,occurredAt:null,sequence:1,entry:{kind:"entrusted",
+      origin:{work:first,condition:fact("condition")},actionId:"network-action",execution:{executorRunId:child,relationId:"delegated",parentRunActionId:"parent-action"}}});
+    adapter.observe({kind:"work_arrangement",runId:parent,occurredAt:null,sequence:2,entry:{kind:"proposal",runId:parent,
+      input:{ref:call,replacement:call,replace:[first,...works.slice(1)],preserve:[],constraints:[],evidence:[fact("read")]},
+      assessment:null,result:{kind:"not_accepted",reason:"replacement_basis_unconfirmed",decision:fact("decision"),basis:[call]}}});
+    const s=await snapshot(),execution=async(subject:ReturnType<typeof r.ref>)=>(await query.query({...s,kind:"get_execution",subject})).graph!.links;
+    const p=r.ref("runtime","control",call.id,parent,call.revision);
+    const projection=await query.query({...s,kind:"get_data_flow",subject:p});
+    expect(projection.records.flatMap(record=>record.links)).toContainEqual(expect.objectContaining({kind:"trigger",from:r.ref("runtime","call",call.id,parent),to:p}));
+    expect(projection.graph?.links).toEqual(expect.arrayContaining([expect.objectContaining({kind:"observes",from:p}),expect.objectContaining({kind:"produces",from:p})]));
+    const work=(w:typeof first)=>r.ref("execution-coordination","event",w.id,parent,w.revision);
+    expect(await execution(work(first))).toEqual(expect.arrayContaining([expect.objectContaining({from:r.ref("action-execution","action","network-action",child)}),
+      expect.objectContaining({from:r.ref("runtime","action","parent-action",parent)})]));
+    expect(await execution(work(works.at(-1)!))).toContainEqual(expect.objectContaining({kind:"binding",from:work(works.at(-1)!)}));
+    expect(await execution(r.ref("execution-coordination","event",first.id,child,first.revision))).toEqual([]);
+  });
+  it("Inspector contract input only: a supporting read is not a proposal or an accepted work revision",async()=>{
+    const {recorder:r,query,snapshot}=await fixture("Inspector contract input only");
+    const run="contract-input-run";
+    const read=r.ref("material","event","read",run);
+    const proposal=r.ref("task-decision","control","propose-change",run);
+    const revision=r.ref("execution-coordinator","event","work-A",run,"2");
+    const later=r.ref("execution-coordinator","event","work-A",run,"3");
+    const event=(name:string)=>({kind:"event" as const,name,sequence:null,code:null});
+    r.offer({id:"read-1",subject:read,occurredAt:null,payload:event("material.read")});
+    const onlyRead=await snapshot();
+    const get=(selection:typeof onlyRead,subject:typeof read)=>query.query({...selection,kind:"get_data_flow",subject});
+    expect((await get(onlyRead,read)).graph?.links).toEqual([]);
+    r.offer({id:"proposal-1",subject:proposal,occurredAt:null,payload:event("work.change.proposed"),
+      links:[inspectionLink("observes",proposal,read)]});
+    const onlyProposed=await snapshot();
+    expect((await get(onlyProposed,proposal)).graph?.nodes.map(n=>n.subject.id).sort()).toEqual([proposal.id,read.id].sort());
+    expect((await query.query({...onlyProposed,kind:"get_subject",subject:revision})).limitations).toContain("not_observed");
+    r.offer({id:"decision-1",subject:revision,occurredAt:null,payload:event("work.change.accepted"),
+      links:[inspectionLink("produces",proposal,revision)]});
+    const accepted=await snapshot();
+    expect((await get(accepted,revision)).graph?.links).toMatchObject([{kind:"produces",from:proposal,to:revision}]);
+    expect((await get(accepted,proposal)).graph?.links).toHaveLength(2);
+    expect((await get(accepted,read)).graph?.links).toMatchObject([{kind:"observes",from:proposal,to:read}]);
+    expect((await get(accepted,later)).graph?.links).toEqual([]);
+    expect((await get(onlyProposed,proposal)).graph?.links).toHaveLength(1);
+  });
+  it("Inspector contract input only: a child report link identifies its recipient, not receipt or access to unpublished detail",async()=>{
+    const {recorder:r,query,snapshot}=await fixture("Inspector contract input only");
+    const report=r.ref("child","artifact","approved-report","child","1");
+    const detail=r.ref("child","artifact","private-detail","child","1");
+    const intended=r.ref("parent","event","report-reception","parent");
+    const sibling=r.ref("sibling","event","report-reception","sibling");
+    const event=(name:string)=>({kind:"event" as const,name,sequence:null,code:null});
+    r.offer({id:"publication",subject:report,occurredAt:null,payload:event("publication"),
+      links:[inspectionLink("delivers",report,intended)]});
+    const before=await snapshot();
+    const graph=async(scope:typeof before,subject:typeof report)=>(await query.query({...scope,kind:"get_data_flow",subject})).graph!;
+    const first=await graph(before,report);
+    expect(first.links).toMatchObject([{kind:"delivers",from:report,to:intended}]);
+    expect(first.nodes.find(n=>n.subject.id===intended.id)).toMatchObject({record:null,availability:"not_observed"});
+    expect((await graph(before,sibling)).links).toEqual([]);
+    expect((await graph(before,detail)).nodes).toEqual([]);
+    r.offer({id:"original-receipt",subject:intended,occurredAt:null,payload:event("acceptance")});
+    const after=await snapshot();
+    expect((await graph(after,report)).nodes.find(n=>n.subject.id===intended.id)).toMatchObject({availability:"present",record:{id:"original-receipt"}});
+    expect((await graph(after,sibling)).nodes).toEqual([]);
+    expect((await graph(before,report)).nodes.find(n=>n.subject.id===intended.id)?.availability).toBe("not_observed");
+  });
   it("pages exact request context evidence without leaking another request or crossing its watermark", async () => {
     const {recorder:r,query,snapshot}=await fixture();
     const request=r.ref("model-interaction","request","q","root"), other=r.ref("model-interaction","request","other","child");

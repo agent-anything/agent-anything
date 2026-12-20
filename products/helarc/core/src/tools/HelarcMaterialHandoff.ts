@@ -3,7 +3,7 @@ import type {DelegationResult} from "@agent-anything/agent-runtime/delegation";
 import type {ProviderResponse} from "@agent-anything/model-interaction";
 
 export interface HelarcMaterialHandoff {
-  project(result: DelegationResult): Promise<readonly ContextMaterialRef[]>;
+  project(result: DelegationResult): Promise<readonly ContextMaterialRef[]|{readonly kind:"recipient_closed"}>;
 }
 
 /** Validation does not publish or transfer. Publication follows accepted ending commit. */

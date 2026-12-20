@@ -202,6 +202,7 @@ export function createHelarcNativeRunArrangement(configuration:ProviderConfigura
           binding.child.purpose===HELARC_CONTROLLER_CAPABILITY&&binding.parent.purpose===HELARC_CONTROLLER_CAPABILITY;
       }});
     const ports:HelarcNativeTaskCompositionPorts={journal:store.protocolJournal,acceptance:store.sharedAcceptance,generation:store.generation,
+      workChangeScope:input.workChangeScope,
       supportsAuxiliary:p=>structured.supports(p)||Boolean(compactMethods?.supports(p)),
       contextSelections:store.contextSelections,deliveries,auxiliary:[...structured.participants,...compactMethods?.participants??[],
         ...measurement?[HELARC_RESPONSES_MEASUREMENT_PARTICIPANT]:[]],

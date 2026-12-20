@@ -59,6 +59,7 @@ export type ExecutionStoreCommand =
   | {readonly kind:"material_delivery_facts";readonly runId:string;readonly after:number;readonly limit:number}
   | {readonly kind: "prepare_conversation_handoff"; readonly sourceRunId: string; readonly sessionId: string}
   | {readonly kind:"model_input_usage";readonly query:import("@agent-anything/model-interaction/input").InputUsageQuery}
+  | {readonly kind:"acquire_dispatch";readonly proposal:import("@agent-anything/agent-runtime/activity").SharedAcceptanceProposal}
   | {readonly kind:"accept_shared";readonly proposal:import("@agent-anything/agent-runtime/activity").SharedAcceptanceProposal}
   | {readonly kind:"material_custody";readonly command:import("@agent-anything/context/custody").MaterialCustodyCommand}
   | {readonly kind:"representation";readonly command:import("@agent-anything/context/representation").RepresentationCommand}
@@ -85,6 +86,16 @@ export type ExecutionStoreCommand =
   | {readonly kind: "admit_product_run"; readonly admission: HelarcExecutionAdmission}
   | {readonly kind: "resolve_admission"; readonly rootRunId:string; readonly intentId:string}
   | {readonly kind: "read_run_control"; readonly runId:string}
+  | {readonly kind:"discover_replies";readonly scope:import("@agent-anything/host/transport").HostReplyScope;readonly after:string|null;readonly limit:number}
+  | {readonly kind:"report_source";readonly child:string;readonly decision?:import("@agent-anything/agent-runtime/delegation").RetainedReportDecision}
+  | {readonly kind:"select_report_parts";readonly publication:import("@agent-anything/agent-runtime/delegation").ReportPublication}
+  | {readonly kind:"issue_report_purpose";readonly h:import("@agent-anything/agent-runtime/delegation").ReportReception}
+  | {readonly kind:"ack_report_purpose";readonly h:import("@agent-anything/agent-runtime/delegation").ReportReception;readonly receipt:import("./ReportPurposeDatabase.js").ReportPurposeReceipt}
+  | {readonly kind:"pending_report_purposes";readonly root:string;readonly after:string|null}
+  | {readonly kind:"read_original_reply"; readonly scope:import("@agent-anything/host/transport").HostReplyScope;
+      readonly target:import("@agent-anything/host/transport").HostOriginalSubmission}
+  | {readonly kind:"check_reply_scope"; readonly scope:import("@agent-anything/host/transport").HostReplyScope;
+      readonly target:import("@agent-anything/host/transport").HostOriginalInteraction}
   | {readonly kind: "read_tree_control"; readonly rootRunId:string}
   | {readonly kind: "close_admission"; readonly rootRunId:string; readonly intentId:string}
   | {readonly kind: "read_product_run"; readonly rootRunId: string}
@@ -127,6 +138,13 @@ export type ExecutionStoreWireCommand = ExecutionStoreCommand
 
 export type FileMaterialFinalizationPage = {readonly records: readonly FileMaterialRecord[]; readonly next: string | null};
 export type ExecutionStoreValue =
+  {readonly replyCandidates:{items:import("@agent-anything/host/transport").HostOriginalInteraction[];next:string|null}} |
+  {readonly reportSource:import("@agent-anything/agent-runtime/delegation").RetainedReportDecision|null} |
+  {readonly reportSelection:Awaited<ReturnType<import("@agent-anything/agent-runtime/delegation").ReportSelectionOwner>>} |
+  {readonly reportReceipt:import("./ReportPurposeDatabase.js").ReportPurposeReceipt} |
+  {readonly pendingReportPurposes:readonly import("@agent-anything/agent-runtime/delegation").ReportReception[]} |
+  {readonly replyScopePermitted:boolean} |
+  import("@agent-anything/host/transport").HostOriginalReplyReceipt |
   readonly import("./HelarcExecutionAdmission.js").ProductWorkSummary[] |
   import("./ExecutionRecording.js").RecordingReplayBounds |
   import("./RunExecutionControl.js").RunExecutionControl |
@@ -145,7 +163,7 @@ export type ExecutionStoreValue =
   {inputSupplyValue:import("@agent-anything/agent-runtime/context-representation").InputSupplyResponsibilityValue} |
   {contextPolicyInvestments:readonly import("@agent-anything/agent-runtime/context-representation").ContextPreparationDecisionRecord[]} |
   {contextFacts:readonly import("./ContextFoundationRecords.js").ContextFoundationFact[]} |
-  {acceptanceValue: import("@agent-anything/agent-runtime/activity").SharedAcceptanceReceipt | null} | {activityValue: import("@agent-anything/agent-runtime/activity").ActivityHandoffValue} | import("./ExecutionRecording.js").ExecutionRecordingRegistration | {preparationValue: unknown} | ContextMaterialValue | readonly ExecutionReferenceTransfer[] | ExecutionReferencePage | FileMaterialFinalizationPage | FileMaterialStoreValue | ExecutionEvidenceRecord | CompensationAssociation | ExecutionRecordReceipt | ActionRecoveryRecords | ExecutionOwnerCommit | RunCommitReceipt | RunTreeCommit | RunTreeCommitReceipt | RunTreeRecoveryRecords | AgentHookInvocationCheckpoint | readonly AgentHookInvocationCheckpoint[] | readonly ProcessCheckpoint[] | ShellSessionCommit | HelarcExecutionAdmission | readonly HelarcExecutionDiscovery[] | readonly ExecutionRetentionPin[] | null;
+  {dispatchAcquisition: import("@agent-anything/agent-runtime/activity").SharedDispatchAcquisition} | {acceptanceValue: import("@agent-anything/agent-runtime/activity").SharedAcceptanceReceipt | null} | {activityValue: import("@agent-anything/agent-runtime/activity").ActivityHandoffValue} | import("./ExecutionRecording.js").ExecutionRecordingRegistration | {preparationValue: unknown} | ContextMaterialValue | readonly ExecutionReferenceTransfer[] | ExecutionReferencePage | FileMaterialFinalizationPage | FileMaterialStoreValue | ExecutionEvidenceRecord | CompensationAssociation | ExecutionRecordReceipt | ActionRecoveryRecords | ExecutionOwnerCommit | RunCommitReceipt | RunTreeCommit | RunTreeCommitReceipt | RunTreeRecoveryRecords | AgentHookInvocationCheckpoint | readonly AgentHookInvocationCheckpoint[] | readonly ProcessCheckpoint[] | ShellSessionCommit | HelarcExecutionAdmission | readonly HelarcExecutionDiscovery[] | readonly ExecutionRetentionPin[] | null;
 export type ExecutionStoreReply =
   | {readonly kind:"protocol_journal_observation";readonly fact:import("@agent-anything/agent-runtime/model-access").ProtocolJournalFact}
   | {readonly kind:"material_delivery_observation";readonly fact:import("./MaterialDeliveryDatabase.js").MaterialDeliveryFact}

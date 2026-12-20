@@ -8,6 +8,9 @@ import { reportExecutionFailure, type ExecutionDiagnosticSink } from "./diagnost
 import {measureExecutionAsync} from "./diagnostics/ExecutionPerformance.js";
 import { restoreHelarcTerminalResult } from "./execution-storage/restoreHelarcTerminalResult.js";
 import {HelarcHostRunRecovery} from "./run/HelarcHostRunRecovery.js";
+import {openHelarcOriginalReply,type HelarcHumanReplyAccess} from "./run/HelarcOriginalReplyOwner.js";
+import {modelInputValueDigest} from "@agent-anything/model-interaction/input";
+import {receiveHelarcDormantReply} from "./run/HelarcDormantReply.js";
 import {OPENAI_RESPONSES,OLLAMA_CHAT,DEEPSEEK_CHAT_COMPLETIONS} from "@agent-anything/model-interaction/protocol";
 import type {ProviderConfiguration} from "../shared/ProviderConfiguration.js";
 import type {HelarcNativeHostArrangement} from "./run/HelarcNativeHostArrangement.js";
@@ -23,6 +26,8 @@ import {
 } from "@agent-anything/helarc/configuration";
 import {
   createHostCommandDispatcher,
+  matchesHostReplyRequest,
+  type HostOriginalInteraction,
   createHostRunStatusQueryHandler,
   type HostCommandDispatcher,
   type HostCommandKind,
@@ -308,6 +313,16 @@ export type OpenHelarcThreadResult =
   | { ok: false; error: HelarcMainError; snapshot: HelarcMainSnapshot };
 
 export interface HelarcMainControllerInput {
+  readonly humanReplyAccess?: HelarcHumanReplyAccess;
+  readonly directActions?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["directActions"];
+  readonly retainedParticipants?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["retainedParticipants"];
+  readonly bindWorkPorts?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["bindWorkPorts"];
+  readonly workChangeParticipants?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["workChangeParticipants"];
+  readonly interactionReviewParticipant?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["interactionReviewParticipant"];
+  readonly answerDeliveryOwner?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["answerDeliveryOwner"];
+  readonly reportPublisher?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["reportPublisher"];
+  readonly childHistoryOwner?:import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["childHistoryOwner"];
+  readonly humanReceiptClock?: import("./run/HelarcHostRunComposition.js").PrepareHelarcHostRunInput["humanReceiptClock"];
   activityHost?:ReturnType<typeof import("./context/HelarcActivityHost.js").createHelarcActivityHost>;
   executionDiagnostics?: ExecutionDiagnosticSink;
   executionStore?: import("./execution-storage/HelarcExecutionStore.js").HelarcExecutionStore;
@@ -367,6 +382,16 @@ type DesktopActiveRunSlot =
 
 export class HelarcMainController {
   private readonly activityHost:HelarcMainControllerInput["activityHost"];
+  private readonly humanReceiptClock:HelarcMainControllerInput["humanReceiptClock"];
+  private readonly directActions:HelarcMainControllerInput["directActions"];
+  private readonly retainedParticipants:HelarcMainControllerInput["retainedParticipants"];
+  private readonly bindWorkPorts:HelarcMainControllerInput["bindWorkPorts"];
+  private readonly workChangeParticipants:HelarcMainControllerInput["workChangeParticipants"];
+  private readonly interactionReviewParticipant:HelarcMainControllerInput["interactionReviewParticipant"];
+  private readonly answerDeliveryOwner:HelarcMainControllerInput["answerDeliveryOwner"];
+  private readonly reportPublisher:HelarcMainControllerInput["reportPublisher"];
+  private readonly childHistoryOwner:HelarcMainControllerInput["childHistoryOwner"];
+  private readonly humanReplyAccess:HelarcMainControllerInput["humanReplyAccess"];
   private readonly activityRecovery:import("./run/HelarcHostRunRecovery.js").HelarcHostRunRecovery|undefined;
   private readonly executionStore: HelarcMainControllerInput["executionStore"];
   private readonly executionDiagnostics: ExecutionDiagnosticSink | undefined;
@@ -439,6 +464,14 @@ export class HelarcMainController {
   private activityPublishTimer:ReturnType<typeof setTimeout>|null=null;
 
   constructor(input: HelarcMainControllerInput) {
+    this.humanReceiptClock=input.humanReceiptClock;
+    this.directActions=input.directActions;
+    this.retainedParticipants=input.retainedParticipants;this.bindWorkPorts=input.bindWorkPorts;
+    this.workChangeParticipants=input.workChangeParticipants;
+    this.interactionReviewParticipant=input.interactionReviewParticipant;
+    this.reportPublisher=input.reportPublisher;this.answerDeliveryOwner=input.answerDeliveryOwner;
+    this.childHistoryOwner=input.childHistoryOwner;
+    this.humanReplyAccess=input.humanReplyAccess;
     this.activityHost=input.activityHost;
     this.executionStore = input.executionStore;
     this.executionDiagnostics = input.executionDiagnostics;
@@ -488,6 +521,13 @@ export class HelarcMainController {
     if(input.activityHost){
       if(!input.executionStore||!input.recoverProvider)throw new TypeError("host_activity_recovery_ports_required");
       this.activityRecovery=new HelarcHostRunRecovery({activityHost:input.activityHost,executionStore:input.executionStore,
+        humanReplyAccess:this.humanReplyAccess,
+        humanReceiptClock:this.humanReceiptClock,
+        directActions:this.directActions,
+        retainedParticipants:this.retainedParticipants,bindWorkPorts:this.bindWorkPorts,
+        workChangeParticipants:this.workChangeParticipants,interactionReviewParticipant:this.interactionReviewParticipant,
+        reportPublisher:this.reportPublisher,answerDeliveryOwner:this.answerDeliveryOwner,
+        childHistoryOwner:this.childHistoryOwner,
         connectionRetention:input.connectionRetention,
         recoverProvider:input.recoverProvider,recoverNative:input.recoverNative,commandOutputDirectory:this.commandOutputDirectory,inspection:this.inspection,
         contextManifestPersistence:this.contextManifestPersistence,runTranscriptPort:this.runTranscriptPort,
@@ -579,6 +619,58 @@ export class HelarcMainController {
     const slot = this.activeRunSlot;
     if (slot.kind !== "active" || scope.threadId !== slot.threadId || scope.productRunId !== slot.productRunId) return null;
     return slot.handle.subscribeResponsePreviews(listener);
+  }
+
+  async remindOfInteraction(target:HostOriginalInteraction) {
+    const slot=this.activeRunSlot,access=this.humanReplyAccess,threadId=this.currentThreadRecord?.thread.id;
+    const unavailable={status:"not_available"} as const;
+    if(!threadId||!access||slot.kind!=="active"||slot.threadId!==threadId)return unavailable;
+    if(!await access.permits({threadId,actorId:access.actorId},target,"remind")||
+      this.activeRunSlot!==slot||this.currentThreadRecord?.thread.id!==threadId)return unavailable;
+    const original=slot.handle.getProjection().pendingInteractions.find(i=>i.runId===target.runId&&
+      i.phase==="pending"&&matchesHostReplyRequest(i.request,target.request));
+    if(!original)return unavailable;
+    // Re-offer the current presentation. This is not a receipt from a human.
+    this.publishSnapshot();return {status:"offered",request:original.request} as const;
+  }
+
+  async discoverOriginalInteractions(after:string|null=null,limit=32){
+    const threadId=this.currentThreadRecord?.thread.id,access=this.humanReplyAccess,store=this.executionStore;
+    const empty={items:[] as HostOriginalInteraction[],next:null};
+    if(!threadId||!access||!store)return empty;
+    const scope={threadId,actorId:access.actorId},items:HostOriginalInteraction[]=[];
+    // Product-specific entitlement may be narrower than the original subject index.
+    let cursor=after;
+    for(;;){
+      const page=await store.discoverOriginalReplies(scope,cursor,limit);
+      for(const target of page.items)if(await access.permits(scope,target,"submit"))items.push(target);
+      if(this.currentThreadRecord?.thread.id!==threadId||this.humanReplyAccess!==access)return empty;
+      if(!page.next||items.length>limit)break;
+      cursor=page.next;
+    }
+    for(const target of items)if(!await access.permits(scope,target,"submit"))return empty;
+    if(this.currentThreadRecord?.thread.id!==threadId||this.humanReplyAccess!==access)return empty;
+    const last=items[limit-1];
+    return {items:items.slice(0,limit),next:items.length>limit&&last?modelInputValueDigest([last.runId,last.request]):null};
+  }
+
+  openInteractionReplyIngress() {
+    const threadId=this.currentThreadRecord?.thread.id,access=this.humanReplyAccess;
+    if(!threadId||!access||!this.executionStore)return null;
+    const store=this.executionStore;
+    return openHelarcOriginalReply({threadId,actorId:access.actorId},access,store,()=>{
+      const slot=this.activeRunSlot;return slot.kind==="active"&&slot.threadId===threadId?slot.handle:null;
+    },(scope,target,payload)=>receiveHelarcDormantReply(store,scope,target,payload,this.humanReceiptClock,this.inspection?.executionObserver));
+  }
+
+  async submitOriginalInteraction(candidate:unknown):Promise<Awaited<ReturnType<
+    import("../shared/HelarcDesktopApi.js").HelarcDesktopApi["submitInteraction"]>>["receipt"]>{
+    const ingress=this.openInteractionReplyIngress();
+    if(!ingress)return {status:"not_available"};
+    const outcome=await ingress.submit(candidate);
+    if(outcome.status!=="recorded")return {status:outcome.status};
+    const r=outcome.result;
+    return r.status==="rejected"?{status:"rejected",code:r.code}:{status:r.status,receiptId:r.receipt.receiptId};
   }
 
   dispatchHostCommand(
@@ -770,6 +862,13 @@ export class HelarcMainController {
       const threadWorkspace = preparedStart.prepared.workspace;
       let startCommit: HelarcRunStartCommit | null = null;
       const preparedHostRun = await measureExecutionAsync(this.executionDiagnostics, "host.prepare", {threadId, productRunId: runId}, () => prepareHelarcHostRun({
+        humanReplyAccess:this.humanReplyAccess,
+        humanReceiptClock:this.humanReceiptClock,
+        directActions:this.directActions,
+        retainedParticipants:this.retainedParticipants,bindWorkPorts:this.bindWorkPorts,
+        workChangeParticipants:this.workChangeParticipants,interactionReviewParticipant:this.interactionReviewParticipant,
+        reportPublisher:this.reportPublisher,answerDeliveryOwner:this.answerDeliveryOwner,
+        childHistoryOwner:this.childHistoryOwner,
         activityHost,
         createProductStart: runWorkspace => {
           const created = this.createRunStartCommit({project,messageId,taskId,

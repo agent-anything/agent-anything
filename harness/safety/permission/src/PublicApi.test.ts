@@ -24,11 +24,13 @@ describe("Permission public API", () => {
     expect(Object.keys(approval).sort()).toEqual([
       "APPROVAL_INTERACTION_PROTOCOL",
       "ApprovalContractError",
+      "SINGLE_ANSWER_APPROVAL_PROTOCOL",
       "allowsActionApproval",
       "canonicalizeAdditionalPermissions",
       "createApprovalInteractionPresentation",
       "createApprovalInteractionProtocol",
       "createApprovalRequest",
+      "createSingleAnswerApprovalProtocol",
       "projectApprovalReviewRequest",
       "sealApprovalRequirement",
       "snapshotApprovalDecisionSubmission",

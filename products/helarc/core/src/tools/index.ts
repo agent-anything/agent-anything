@@ -1,3 +1,4 @@
+export { HELARC_REGISTERABLE_QUESTION_CONTRACT, HELARC_AWAIT_ANSWER_CONTRACT } from "./HelarcQuestionContracts.js";
 export * from "./HelarcCommandOperation.js";
 export type {
   HelarcBaselineToolContract,

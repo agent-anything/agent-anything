@@ -33,6 +33,7 @@ describe("Host public API", () => {
       "resolveHostRunPermissionConfig",
     ]);
     expect(Object.keys(runApi).sort()).toEqual([
+      "captureHostReply",
       "createHostRunManager",
     ]);
     expect(Object.keys(projectionApi).sort()).toEqual([
@@ -50,7 +51,10 @@ describe("Host public API", () => {
       "HOST_INTERACTION_PAYLOAD_MAX_BYTES",
       "HOST_QUERY_VERSION",
       "createHostCommandDispatcher",
+      "createHostInteractionReplyIngress",
       "createHostRunStatusQueryHandler",
+      "matchesHostReplyRequest",
+      "originalHostReplyReceipt",
       "snapshotHostCommand",
       "snapshotHostRunStatusQuery",
     ]);

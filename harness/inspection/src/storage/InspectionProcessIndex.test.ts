@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join,relative,resolve} from "node:path";
 import {createHash} from "node:crypto";
 import {InspectionDatabase} from "./InspectionDatabase.js";
-import {INSPECTION_FORMAT_VERSION,inspectionEvidenceKey,initialInspectionProgress,type InspectionRecord,type InspectionPayloadMap} from "../records/index.js";
+import {INSPECTION_FORMAT_VERSION,inspectionEvidenceKey,inspectionSubjectKey,initialInspectionProgress,type InspectionRecord,type InspectionPayloadMap} from "../records/index.js";
 
 const cleanup:(()=>void)[]=[];
 afterEach(()=>{for(const dispose of cleanup.splice(0).reverse())dispose();});
@@ -28,6 +28,22 @@ function relationship(id:string,ordinal:number,total=2):InspectionRecord {
   return {...record,payload:{kind:"process_relationship",version:"1",evidence:{origin:p.origin,digest:p.digest},ordinal,total},
     links:[{id:`${id}:link`,from:record.subject,to:{...record.subject,id:`material-${ordinal}`,runId:"parent"},kind:"delivers",condition:null,operation:null,sourceLocation:null,targetLocation:null,establishedBy:id}]};
 }
+it("resumes a separate attempt projection at its committed source cursor without duplicating or exposing another Run",()=>{
+  const f=fixture(),original=evidence("attempt-source");
+  const subject={...original.subject,owner:"action-execution",kind:"attempt" as const};
+  const event={...original,subject,payload:{kind:"event" as const,name:"action.attempt.observed",sequence:1,code:null}};
+  const first=f.db.write(event,[]).record;
+  f.db.write({...event,id:"other-run-source",subject:{...subject,runId:"other"}},[]);
+  const last=f.db.write(evidence("not-an-attempt"),[]).record.commitSequence,key=inspectionSubjectKey(subject);
+  expect(f.db.attempts.read(key,last,0,10)).toMatchObject({projected:0,status:"lagging",entries:[]});
+  expect(f.db.process.progress().cursor).toBe(last);
+  expect(f.db.attempts.advance(last,1)).toBe(first.commitSequence);
+  f.reopen();
+  while(f.db.attempts.advance(last,1)<last){/* consume one real source at a time */}
+  expect(f.db.attempts.advance(last)).toBe(last);
+  expect(f.db.attempts.read(key,last,0,10)).toMatchObject({status:"caught_up",projected:last,
+    entries:[{sequence:first.commitSequence,recordId:first.id}]});
+});
 it("retains observation positions, stable original variants and conflicts at a fixed boundary",()=>{
   const {db}=fixture(),first=db.write(evidence("first"),[]).record;
   db.write(evidence("replayed"),[]);

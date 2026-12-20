@@ -2,7 +2,7 @@ import {modelInputValueDigest as digest} from "@agent-anything/model-interaction
 import {requireModelPurpose,snapshotModelPurposeEvidence} from "@agent-anything/model-interaction/protocol";
 import {assertProtocolModelActivityOriginal,readProtocolContent,retainProtocolContent,type ProtocolModelActivity,
   type ProtocolExecutionState,type ProtocolExecutionJournal,type ProtocolJournalRecord,type ProtocolPurposeAcceptance,type ProtocolEvidenceRevision} from "@agent-anything/agent-runtime/model-access";
-import {ActivityCheckpointError,type SharedAcceptancePort} from "@agent-anything/agent-runtime/activity";
+import {acquireSharedDispatch,ActivityCheckpointError,type SharedAcceptancePort} from "@agent-anything/agent-runtime/activity";
 import {retainHelarcNativeDispatchUsage,retainHelarcNativeUsageObservation} from "./HelarcNativeUsageObservation.js";
 import {restoreResponsesInputTokenCount,restoreResponsesCountEvidence,interpretResponsesInputTokenCount,unknownResponsesInputTokenCount,
   type ResponsesInputTokenCountRequest,type ResponsesCountEvidence,type NativeHttpObservation} from "@agent-anything/provider-integrations/native";
@@ -153,10 +153,11 @@ export class HelarcResponsesCountExecution {
   private state(activityId:string){return this.ports.journal.command({kind:"state",activityId}) as Promise<ProtocolExecutionState|null>;}
   private record(state:ProtocolExecutionState,record:ProtocolJournalRecord,fenced:boolean){
     return this.accept(`${record.ref.id}:retain`,state.activity.scope.runId,state.activity.composition.composition.adapter.implementation.id,
-      [{owner:"protocol_execution",kind:"record",proposal:{fence:fenced?state.fence:null,record}}]);
+      [{owner:"protocol_execution",kind:"record",proposal:{fence:fenced?state.fence:null,record}}],record.kind==="dispatch_intent");
   }
-  private async accept(id:string,scope:string,actor:string,parts:Parameters<SharedAcceptancePort["accept"]>[0]["parts"]){
-    const receipt=await this.ports.acceptance.accept({id,scope,actor,parts});
+  private async accept(id:string,scope:string,actor:string,parts:Parameters<SharedAcceptancePort["accept"]>[0]["parts"],dispatching=false){
+    const proposal={id,scope,actor,parts},port=this.ports.acceptance;
+    const receipt=dispatching?await acquireSharedDispatch(port,proposal):await port.accept(proposal);
     if(receipt.outcome!=="accepted")throw new TypeError(`responses_count_acceptance_rejected:${receipt.rejection?.code}`);
   }
 }

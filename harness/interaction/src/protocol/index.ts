@@ -1,5 +1,9 @@
+export { interactionProtocolKey, interactionLineageKey, interactionRequestKey } from "./InteractionIdentity.js";
+export type { InteractionReceiptTerms } from "./InteractionReceiptTerms.js";
+export { snapshotInteractionReceiptTerms } from "./InteractionReceiptTerms.js";
 export type {
   InteractionApplyInput,
+  InteractionApplicationObservation,
   InteractionCreateInput,
   InteractionProtocol,
   InteractionProtocolRef,

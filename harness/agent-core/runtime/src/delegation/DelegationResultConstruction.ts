@@ -9,6 +9,8 @@ import { createDelegationResult, type DelegationEffectSummary, type DelegationLi
 import type { DelegationRequest } from "./DelegationRequest.js";
 
 export interface DelegationResultConstructionInput {
+  readonly sourceOnly?:import("./DelegationReportDisclosure.js").SourceReportDisposition|import("./DelegationReportDisclosure.js").ClosedReportPurpose;
+  readonly publication?:import("./DelegationReportDisclosure.js").ReportPublication;
   readonly resultId: string;
   readonly request: DelegationRequest;
   readonly correlation: DelegationRunCorrelation;
@@ -23,6 +25,8 @@ export function constructDelegationResult(
 ): DelegationResult {
   const usage = usageSummary(input.resourceSettlement);
   return createDelegationResult({
+    ...(input.sourceOnly?{sourceOnly:input.sourceOnly}:{}),
+    ...(input.publication?{publication:input.publication}:{}),
     resultId: input.resultId,
     request: input.request,
     correlation: input.correlation,
@@ -75,6 +79,9 @@ function effectSummary(items: readonly RunItem[]): DelegationEffectSummary {
     settlementRefs: Object.freeze(settlementRefs),
   });
 }
+
+/** The original effect owner, never the redacted Parent report, decides whether the old effect is unknown. */
+export function childEffectUnknown(result:RunResult):boolean{return effectSummary(result.items).status==="unknown";}
 
 function usageSummary(
   settlement: RunTreeResourceSettlement,

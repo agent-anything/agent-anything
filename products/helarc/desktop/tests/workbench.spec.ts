@@ -550,11 +550,7 @@ async function setup(
             );
           return {
             snapshot: structuredClone(snapshot),
-            receipt: {
-              status: "handled",
-              kind: "interaction.submit",
-              result: { status: "accepted_for_resolution" },
-            },
+            receipt: { status: "accepted_for_resolution", receiptId: query.submissionId },
           };
         },
         openExternalLink: async () => ({ ok: true }),
@@ -1357,7 +1353,7 @@ test("Child approval is immediately actionable above the composer", async ({
   const submitted = await page.evaluate(
     () => (window as any).calls.find((c: any) => c.method === "submit").query,
   );
-  expect(submitted.runId).toBe("harness-run-1");
+  expect(submitted.runId).toBe("child-1");
   expect(submitted.payload).toMatchObject({
     runId: "child-1",
     requestId: "permission-one",

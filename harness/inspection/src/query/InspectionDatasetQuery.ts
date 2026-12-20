@@ -15,7 +15,7 @@ import {executeProcessQuery} from "./InspectionProcessRead.js";
 import {METRIC_QUERIES,validateMetricQuery} from "./InspectionMetricValidation.js";
 import {executeMetricQuery} from "./InspectionMetricRead.js";
 
-const viewKinds = ["list_definitions", "list_runs", "list_records", "get_hierarchy", "get_lifecycle", "get_data_flow", "get_dependencies", "get_scheduling", "get_model_request", "list_native_interactions", "get_native_interaction", "get_conversation_delivery", "get_context_evidence", "get_execution", "get_timeline", "get_telemetry"];
+const viewKinds = ["list_definitions", "list_runs", "list_records", "get_hierarchy", "get_lifecycle", "get_data_flow", "get_dependencies", "get_scheduling", "get_model_request", "list_native_interactions", "get_native_interaction", "get_conversation_delivery", "get_context_evidence", "get_attempt_projection", "get_execution", "get_timeline", "get_telemetry"];
 export function validateInspectionQuery(value: unknown): InspectionQuery {
   const copy = snapshotInspectionJson(value, 256 * 1024) as unknown as Record<string, unknown>;
   if (copy === null || typeof copy !== "object" || typeof copy.kind !== "string") throw new Error("inspection_query_invalid");
@@ -41,6 +41,12 @@ export function validateInspectionQuery(value: unknown): InspectionQuery {
   if (Number(copy.limit ?? 100) > 500 || Number(copy.length ?? 262144) > 262144) throw new Error("inspection_query_invalid");
   if (copy.kind === "get_subject" && !copy.subject || copy.kind === "get_record" && !copy.recordId || copy.kind === "get_content" && !copy.contentId) throw new Error("inspection_query_invalid");
   validateFlowQueryFields(copy);
+  if(copy.kind==="get_attempt_projection"){
+    const ref=copy.subject as InspectionSubjectRef|undefined;
+    if(ref?.kind!=="attempt"||ref.owner!=="action-execution"||!ref.runId||
+      Object.keys(copy).some(k=>!["kind","sourceId","datasetId","watermark","subject","limit","after"].includes(k))||
+      copy.limit===0)throw new Error("inspection_query_invalid");
+  }
   if (["get_conversation_delivery", "get_context_evidence"].includes(copy.kind) && (copy.subject as InspectionSubjectRef | undefined)?.kind !== "request") throw new Error("inspection_query_invalid");
   if(copy.kind==="get_native_interaction"&&(copy.subject as InspectionSubjectRef|undefined)?.kind!=="model-activity")throw new Error("inspection_query_invalid");
   if (copy.includeDescendants !== undefined && (typeof copy.includeDescendants !== "boolean" || !copy.runId || !viewKinds.includes(copy.kind))) throw new Error("inspection_query_invalid");
@@ -120,6 +126,15 @@ export function executeInspectionQuery(root: string, input: InspectionQuery): In
     const after = readInspectionPageCursor(query);
     const nextPage = (sequence: number | undefined) => inspectionPageCursor(query, sequence);
     const key = query.subject ? inspectionSubjectKey(query.subject) : null;
+    if(query.kind==="get_attempt_projection"){
+      if(!key)throw new Error("inspection_query_invalid");
+      const limit=query.limit??100, recorded=Math.min(watermark,coverage.recording?.native.target??0);
+      const p=db.attempts.read(key,recorded,after,limit+1);
+      return {...result,attemptProjection:{...p,entries:p.entries.slice(0,limit)},
+        // A partial page before catch-up is provisional: restart at the pinned native target.
+        next:p.status==="caught_up"&&p.entries.length>limit?nextPage(p.entries[limit-1]!.sequence):null,
+        limitations:p.status==="caught_up"?[]:["attempt_projection_"+p.status]};
+    }
     const runScope = resolveRunScope(db, watermark, query.runId, query.includeDescendants);
     const schedulingRun = query.kind === "get_scheduling" && query.subject?.kind === "run" ? query.subject.id : undefined;
     if (query.kind === "get_lifecycle") {

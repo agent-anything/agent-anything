@@ -1,9 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { createHelarcClarificationContribution } from "./HelarcClarificationInteraction.js";
+import { createHelarcClarificationContribution, snapshotHelarcRegisterableQuestion, snapshotHelarcQuestionResult,
+  snapshotHelarcAwaitAnswerInput } from "./HelarcClarificationInteraction.js";
 
 const NOW = "2026-08-21T00:00:00.000Z";
 
 describe("Helarc clarification Interaction", () => {
+  it("keeps registration, answers and previous delivery distinct even when an answer arrives immediately",()=>{
+    const q=clarification(), ref="q@2";
+    expect(()=>snapshotHelarcRegisterableQuestion(q)).toThrow();
+    expect(snapshotHelarcRegisterableQuestion({...q,return_when:"registered"}).return_when).toBe("registered");
+    const reg={status:"registered",request_ref:ref};
+    const answered={status:"answered",request_ref:ref,answers:[{question_id:"scope",selected_labels:[],text:"revision 3"}]};
+    expect(snapshotHelarcQuestionResult(reg,"registered",q)).toEqual(reg);
+    expect(()=>snapshotHelarcQuestionResult({...reg,answers:[]},"registered",q)).toThrow();
+    expect(()=>snapshotHelarcQuestionResult(answered,"registered",q)).toThrow();
+    expect(()=>snapshotHelarcQuestionResult(reg,"answered",q)).toThrow();
+    expect(snapshotHelarcQuestionResult(answered,"await",q)).toEqual(answered);
+    const previous={status:"previously_delivered",request_ref:ref,source_ref:"delivery:accepted"};
+    expect(snapshotHelarcQuestionResult(previous,"await",q)).toEqual(previous);
+    expect(()=>snapshotHelarcQuestionResult(previous,"answered",q)).toThrow();
+    expect(()=>snapshotHelarcQuestionResult({request_ref:ref,answers:answered.answers},"answered",q)).toThrow();
+    expect(()=>snapshotHelarcAwaitAnswerInput({...reg,questions:[]})).toThrow();
+  });
   it("keeps one exact Tool request correlated through submission and result", () => {
     const contribution = createHelarcClarificationContribution(NOW);
     const protocol = contribution.protocol.protocol;
@@ -45,6 +63,8 @@ describe("Helarc clarification Interaction", () => {
     expect(protocol.apply({
       request,
       resolution,
+      application: {owner: "helarc", applicationId: "apply-1",
+        resolution: {request: request.ref, resolutionId: "resolve-1", resolutionRevision: "1"}},
       resolvedAt: NOW,
     })).toEqual({
       request_ref: "helarc:clarification:clarification-1@1",

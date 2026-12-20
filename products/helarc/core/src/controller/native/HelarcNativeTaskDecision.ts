@@ -2,6 +2,7 @@ import {createNativeTaskModelItems,snapshotTaskModelCallCorrelation,type TaskDec
   type ProgressionCandidate,type TaskDecisionModelItem,type ControllerInputDeliveryReceipt} from "@agent-anything/agent-runtime/decision";
 import {snapshotContextMaterialRefs} from "@agent-anything/context/material";
 import {modelCallRefKey} from "@agent-anything/model-interaction";
+import {bindWorkChange} from "../HelarcWorkChangeControl.js";
 import {nativeModelSourceKey} from "@agent-anything/model-interaction/protocol";
 import type {HelarcNativeTaskProposal} from "./HelarcNativeTask.js";
 import type {HelarcAgentOutput} from "../HelarcController.js";
@@ -33,6 +34,7 @@ export function helarcNativeTaskDecision(proposal:HelarcNativeTaskProposal,input
       if(binding.kind==="tool")candidates.push({kind:"tool_request",modelCallRef:call.modelCallRef,
         tool:{name:binding.toolName,revision:binding.tool.revision,input:call.input,origin:"model",controllerRequestId:input.toolExposure.controllerRequestId}});
       else if(binding.control==="update_plan")candidates.push({kind:"state_transition",transition:"plan_update",modelCallRef:call.modelCallRef,input:call.input});
+      else if(binding.control==="propose_work_change")candidates.push(bindWorkChange(call,binding.scope,input.runId));
       else if(ending?.call&&modelCallRefKey(ending.call)===modelCallRefKey(call.modelCallRef)) {
         if(Array.isArray(ending.plan)&&ending.plan.length)candidates.push({kind:"state_transition",transition:"plan_update",modelCallRef:call.modelCallRef,input:{plan:ending.plan}});
       } else throw new TypeError("helarc_native_output_control_uninterpreted");

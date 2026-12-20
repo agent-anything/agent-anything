@@ -1,4 +1,6 @@
 import type { RunActionRef } from "@agent-anything/agent-core/run-action";
+import type { InteractionApplicationRef } from "../records/InteractionRecords.js";
+import {snapshotInteractionReceiptTerms, type InteractionReceiptTerms} from "./InteractionReceiptTerms.js";
 import {
   snapshotOperationCorrelation,
   type OperationCorrelation,
@@ -49,6 +51,14 @@ export interface InteractionRequest<
   TPresentation,
 > {
   readonly ref: InteractionRequestRef<TKind>;
+  /** The issuer's decision linking two published versions. Not an answer or inherited consent. */
+  readonly succession?: {
+    readonly previous: InteractionRequestRef;
+    readonly reason: string;
+    readonly decision: InteractionSubjectRef;
+  };
+  /** Absent on original protocol bindings; never infer new rules during restoration. */
+  readonly receiptTerms?: InteractionReceiptTerms;
   readonly subject: TSubject;
   readonly correlation: OperationCorrelation;
   readonly parentRunAction: RunActionRef | null;
@@ -77,8 +87,18 @@ export interface InteractionApplyInput<
 > {
   readonly request: InteractionRequest<TKind, TSubject, TPresentation>;
   readonly resolution: TResolution;
+  /** Identity committed by the coordinator before the owner is called; not proof of an effect. */
+  readonly application: InteractionApplicationRef;
   readonly resolvedAt: string;
 }
+
+/** Owner observation about the original application; never permission to call apply again. */
+export type InteractionApplicationObservation<TApplication> =
+  | {readonly status: "confirmed"; readonly application: InteractionApplicationRef;
+      readonly basis: InteractionSubjectRef; readonly value: TApplication}
+  | {readonly status: "confirmed_not_applied"; readonly application: InteractionApplicationRef;
+      readonly basis: InteractionSubjectRef}
+  | {readonly status: "unknown"; readonly application: InteractionApplicationRef; readonly reason: string};
 
 export interface InteractionProtocol<
   TKind extends string,
@@ -92,6 +112,8 @@ export interface InteractionProtocol<
   createRequest(
     input: InteractionCreateInput<TSubject, TPresentation>,
   ): InteractionRequest<TKind, TSubject, TPresentation>;
+  /** Canonical delivered answer of this application, or null when the protocol cannot attest one. */
+  originalAnswerBytes?(submission:unknown,applied:TApplication):Uint8Array|null;
   validateSubmission(
     request: InteractionRequest<TKind, TSubject, TPresentation>,
     candidate: unknown,
@@ -102,6 +124,8 @@ export interface InteractionProtocol<
   apply(
     input: InteractionApplyInput<TKind, TResolution, TSubject, TPresentation>,
   ): TApplication | Promise<TApplication>;
+  observeApplication?(input: InteractionApplyInput<TKind, TResolution, TSubject, TPresentation>):
+    Promise<InteractionApplicationObservation<TApplication>>;
 }
 
 export interface SafeInteractionEnvelope<TPresentation> {
@@ -160,6 +184,8 @@ export function snapshotInteractionRequest<
 ): InteractionRequest<TKind, TSubject, TPresentation> {
   strictRecord(input, "InteractionRequest", [
     "ref",
+    "receiptTerms",
+    "succession",
     "subject",
     "correlation",
     "parentRunAction",
@@ -190,7 +216,9 @@ export function snapshotInteractionRequest<
   if (correlation.kind === "run_action") {
     if (
       parentRunAction === null ||
-      runActionKey(parentRunAction) !== runActionKey(correlation.runAction)
+      parentRunAction.run.id !== correlation.runAction.run.id ||
+      parentRunAction.sequence !== correlation.runAction.sequence ||
+      parentRunAction.id !== correlation.runAction.id
     ) {
       fail(
         "interaction_contract_invalid",
@@ -205,8 +233,22 @@ export function snapshotInteractionRequest<
       "InteractionRequest.parentRunAction",
     );
   }
+  const ref = snapshotInteractionRequestRef(input.ref, "InteractionRequest.ref");
+  let succession: InteractionRequest<TKind,TSubject,TPresentation>["succession"];
+  if (Object.hasOwn(input, "succession")) {
+    const value = input.succession!;
+    strictRecord(value, "InteractionRequest.succession", ["previous", "reason", "decision"]);
+    const previous = snapshotInteractionRequestRef(value.previous, "InteractionRequest.succession.previous");
+    if (previous.id === ref.id && previous.requestVersion >= ref.requestVersion) {
+      fail("interaction_contract_invalid", "A successor cannot reuse an earlier or identical version.", "InteractionRequest.succession");
+    }
+    succession = Object.freeze({previous, reason: token(value.reason, "InteractionRequest.succession.reason"),
+      decision: snapshotInteractionSubjectRef(value.decision, "InteractionRequest.succession.decision")});
+  }
   return Object.freeze({
-    ref: snapshotInteractionRequestRef(input.ref, "InteractionRequest.ref"),
+    ref,
+    ...(succession ? {succession} : {}),
+    ...(Object.hasOwn(input,"receiptTerms") ? {receiptTerms: snapshotInteractionReceiptTerms(input.receiptTerms!,expiresAt)} : {}),
     subject: snapshotSubject(input.subject),
     correlation,
     parentRunAction,
@@ -255,8 +297,4 @@ function snapshotRunActionRef(input: RunActionRef, path: string): RunActionRef {
     id: token(input.id, `${path}.id`),
     sequence: positiveInteger(input.sequence, `${path}.sequence`),
   });
-}
-
-function runActionKey(input: RunActionRef): string {
-  return `${input.run.id}:${input.sequence}:${input.id}`;
 }

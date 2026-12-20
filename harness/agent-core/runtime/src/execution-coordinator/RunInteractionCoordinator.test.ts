@@ -1,22 +1,47 @@
-import { createInteractionProtocolRegistrySnapshot } from "@agent-anything/interaction/coordination";
-import {
-  snapshotInteractionRequest,
-  type InteractionProtocolRef,
-  type InteractionRequestRef,
-} from "@agent-anything/interaction/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { ExecutionFlowObservation } from "@agent-anything/observability/execution-flow";
-import {
-  RunInteractionCoordinator,
-  type OpenRuntimeInteractionInput,
-  type RunInteractionCheckpoint,
-  type RunInteractionCoordinatorDependencies,
-} from "./RunInteractionCoordinator.js";
+import { RunInteractionCoordinator, type RunInteractionCheckpoint } from "./RunInteractionCoordinator.js";
 import { RunCommitError } from "./RunCommitPort.js";
-
-const NOW = "2026-08-14T00:00:00.000Z";
+import {createFixture, openInput, submission} from "../../tests/interaction-fixture.js";
 
 describe("RunInteractionCoordinator adverse conformance", () => {
+  it("rejects foreign receipt scopes without disclosing or replacing an accepted submission",async()=>{
+    const f=createFixture(),opened=await f.coordinator.open(openInput({}));
+    if(opened.status!=="opened")throw new Error("Expected an open item.");
+    const origin={actorId:"profile-A",threadId:"thread-1",ownerRunId:"run-1"};
+    const input={...submission({request:opened.pending.request,submissionId:"same"}),origin};
+    expect(await f.coordinator.submit({...input,origin:{...origin,ownerRunId:"other"}}))
+      .toEqual({status:"rejected",code:"interaction_submission_invalid",receipt:null});
+    expect((await f.coordinator.submit(input)).status).toBe("accepted_for_resolution");
+    await opened.completion;
+    for(const other of [{...origin,actorId:"profile-B"},{...origin,threadId:"thread-2"}])
+      expect(await f.coordinator.submit({...input,origin:other})).toEqual({status:"rejected",code:"interaction_not_pending",receipt:null});
+    const saved=f.coordinator.checkpoint(),record=saved.records[0]!;
+    expect(()=>RunInteractionCoordinator.restore(f.dependencies,{...saved,records:[{...record,
+      submission:{...record.submission!,origin:{...origin,ownerRunId:"other"}}}]})).toThrow();
+    await f.coordinator.close();
+  });
+  it("binds the application and restored evidence to the exact work and request revision", async () => {
+    const apply = vi.fn((input: {resolution: unknown}) => input.resolution);
+    const fixture = createFixture({},apply);
+    const origin = {work:{run:{id:"run-1"},id:"check",revision:"7"},condition:{owner:"user",id:"version",revision:"2"}};
+    const opened = await fixture.coordinator.open(openInput({origin}));
+    if(opened.status!=="opened")throw new Error("expected original interaction");
+    await fixture.coordinator.submit(submission({request:opened.pending.request,submissionId:"one"}));
+    await opened.completion;
+    const saved=fixture.coordinator.checkpoint(),record=saved.records[0]!;
+    expect(record.origin).toEqual(origin);
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({application:record.application}));
+    expect(RunInteractionCoordinator.restore(fixture.dependencies,saved).checkpoint()).toEqual(saved);
+    const application=record.application!;
+    for(const bad of [
+      {...record,origin:{...origin,work:{...origin.work,run:{id:"other"}}}},
+      {...record,application:{...application,resolution:{...application.resolution,resolutionRevision:"other"}}},
+      {...record,application:{...application,owner:"other"}},
+    ])expect(()=>RunInteractionCoordinator.restore(fixture.dependencies,{...saved,records:[bad]})).toThrow();
+    expect(apply).toHaveBeenCalledTimes(1);
+    await fixture.coordinator.close();
+  });
   it("shares owned request history without freezing caller data or hiding lifecycle changes", async()=>{
     const fixture=createFixture(),subject={question:"Continue?",details:Array.from({length:1000},(_,id)=>({id,text:"original"}))};
     const opened=await fixture.coordinator.open(openInput({subject}));
@@ -59,7 +84,12 @@ describe("RunInteractionCoordinator adverse conformance", () => {
     const callsBefore = apply.mock.calls.length;
     const resumed = RunInteractionCoordinator.restore({...fixture.dependencies, onChanged: async () => {}}, saved);
     if (crash === "application") {
-      expect(resumed.getRecoveryIssues()).toEqual([{request: input.request, code: "interaction_application_unconfirmed"}]);
+      expect(resumed.getRecoveryIssues()).toEqual([{request: input.request, application: saved.records[0]!.application,
+        code: "interaction_application_unconfirmed"}]);
+      const application=saved.records[0]!.application!;
+      await expect(resumed.observeUnconfirmedApplication(application)).resolves.toEqual({
+        status:"unknown",application,reason:"original_protocol_has_no_observation"});
+      await expect(resumed.observeUnconfirmedApplication({...application,owner:"other"})).rejects.toThrow(/original/);
       await expect(resumed.activateRestored()).rejects.toThrow("reconciled");
       expect(apply).toHaveBeenCalledTimes(0);
       await resumed.cancelAll("cancel-interrupted");
@@ -258,109 +288,3 @@ describe("RunInteractionCoordinator adverse conformance", () => {
     });
   });
 });
-
-function createFixture(overrides: Partial<RunInteractionCoordinatorDependencies> = {}, apply?: (input: {resolution: unknown}) => unknown) {
-  const ref: InteractionProtocolRef<"question"> = {
-    owner: "test-owner",
-    kind: "question",
-    revision: "1",
-  };
-  const protocol = {
-    ref,
-    createRequest(input: any) {
-      return snapshotInteractionRequest({
-        ref: {
-          id: input.requestId,
-          protocol: ref,
-          requestVersion: input.requestVersion,
-          subject: input.subjectRef,
-        },
-        subject: input.subject,
-        correlation: input.correlation,
-        parentRunAction: input.parentRunAction,
-        presentation: input.presentation,
-        expiresAt: input.expiresAt,
-        createdAt: input.createdAt,
-      }, snapshot, snapshot);
-    },
-    validateSubmission(_request: unknown, candidate: unknown) {
-      if (
-        typeof candidate !== "object" ||
-        candidate === null ||
-        !("actorId" in candidate) ||
-        candidate.actorId !== "eligible"
-      ) {
-        throw new TypeError("The responder is not eligible.");
-      }
-      return snapshot(candidate);
-    },
-    resolve({ submission }: any) {
-      return submission;
-    },
-    apply({ resolution }: any) {
-      return apply ? apply({resolution}) : resolution;
-    },
-  };
-  const dependencies: RunInteractionCoordinatorDependencies = {
-    runId: "run-1",
-    registry: createInteractionProtocolRegistrySnapshot("runner-interactions", [{
-      ref,
-      protocol,
-    }]),
-    now: () => NOW,
-    createId: (kind, index) => `${kind}-${index}`,
-    onOpened: () => undefined,
-    onSettled: () => undefined,
-    ...overrides,
-  };
-  const coordinator = new RunInteractionCoordinator(dependencies);
-  return { coordinator, dependencies };
-}
-
-function openInput(
-  overrides: Partial<OpenRuntimeInteractionInput> = {},
-): OpenRuntimeInteractionInput {
-  return {
-    requestId: "request-1",
-    protocol: { owner: "test-owner", kind: "question", revision: "1" },
-    subject: { question: "Continue?" },
-    subjectRef: {
-      owner: "test-owner",
-      kind: "question-subject",
-      id: "subject-1",
-      revision: "1",
-    },
-    correlation: {
-      kind: "owner_operation",
-      owner: "test-owner",
-      operationId: "question-1",
-      operationRevision: "1",
-    },
-    parentRunAction: null,
-    presentation: { title: "Question" },
-    requestVersion: 1,
-    expiresAt: null,
-    blockingScope: "branch",
-    createdAt: NOW,
-    ...overrides,
-  };
-}
-
-function submission(input: {
-  readonly request: InteractionRequestRef;
-  readonly submissionId: string;
-  readonly contentDigest?: string;
-  readonly payload?: unknown;
-}) {
-  return {
-    request: input.request,
-    submissionId: input.submissionId,
-    contentDigest: input.contentDigest ?? "sha256:answer",
-    payload: input.payload ?? { actorId: "eligible", answer: "yes" },
-    receivedAt: NOW,
-  };
-}
-
-function snapshot<T>(input: T): T {
-  return Object.freeze(structuredClone(input));
-}

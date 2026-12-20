@@ -42,6 +42,7 @@ export interface HelarcControllerProtocolComposition {
     toolExposure: ToolExposureProof,
     planLimits: PlanLimits,
     hasPlan: boolean,
+    workChangeScope?:import("./HelarcWorkChangeControl.js").HelarcWorkChangeScope,
   ): HelarcModelCallableCatalog;
 }
 
@@ -52,8 +53,9 @@ export function createHelarcBaselineControllerProtocolComposition(input: {
   readonly toolSelectionRevision: string;
   readonly tools: readonly RegisteredTool[];
   readonly shellRuntime: HelarcShellRuntimeProfile;
+  readonly additionalToolGuidance?:readonly import("../tools/guidance/index.js").HelarcToolGuidanceSource[];
 }): HelarcControllerProtocolComposition {
-  const baseline = createHelarcBaselineToolGuidance(input.tools, input.shellRuntime);
+  const baseline = createHelarcBaselineToolGuidance(input.tools, input.shellRuntime,input.additionalToolGuidance);
   return createHelarcControllerProtocolComposition({
     instructionSettings: input.instructionSettings,
     toolGuidance: resolveHelarcToolGuidance({
@@ -94,13 +96,14 @@ export function createHelarcControllerProtocolComposition(input: {
     bindRun(runId: string) {
       return createHelarcToolGuidanceBinding({ runId, guidance: input.toolGuidance });
     },
-    createCallableCatalog(toolExposure: ToolExposureProof, planLimits: PlanLimits, hasPlan: boolean) {
+    createCallableCatalog(toolExposure: ToolExposureProof, planLimits: PlanLimits, hasPlan: boolean,workChangeScope?:import("./HelarcWorkChangeControl.js").HelarcWorkChangeScope) {
       return createHelarcModelCallableCatalog({
         toolExposure,
         toolGuidance: input.toolGuidance,
         controlGuidance: input.controlGuidance,
         planLimits,
         hasPlan,
+        workChangeScope,
       });
     },
   });

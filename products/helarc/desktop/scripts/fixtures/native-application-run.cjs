@@ -12,11 +12,30 @@ const refusal=process.env.HELARC_VERIFICATION_INPUT_REFUSAL==="1";
 const stop=process.env.HELARC_VERIFICATION_STOP==="1",stopCase=require("./native-application-stop.cjs");
 const siblings=process.env.HELARC_VERIFICATION_SIBLINGS==="1",siblingsCase=require("./native-application-siblings.cjs");
 const target=resolve(fs.realpathSync.native(directory),"workspace","once.txt").toLowerCase(),open=fsp.open;
+const executingAttempts=new Map();
 fsp.open=async function(path,flags,...rest){
   if(typeof path==="string"&&["wx+","r+"].includes(flags)&&basename(path).toLowerCase()==="once.txt"&&
     resolve(fs.realpathSync.native(dirname(path)),basename(path)).toLowerCase()===target)
     fs.appendFileSync(join(directory,"physical-write-attempts.ndjson"),JSON.stringify({phase,pid:process.pid,flags})+"\n");
-  return open.call(this,path,flags,...rest);
+  const handle=await open.call(this,path,flags,...rest);
+  const controlledReads=["manifest","independent-manifest","child-detail"];
+  const material=typeof path==="string"&&controlledReads.find(name=>resolve(path)===resolve(directory,"workspace",name));
+  if(["work-continuity-driver","work-continuity-resume"].includes(phase)&&flags==="r"&&material){
+    const handleId=randomUUID();
+    const read=handle.read.bind(handle);
+    handle.read=async(buffer,offset,length,position)=>{
+      const executing=[...executingAttempts.values()];
+      const r=await read(buffer,offset,length,position);
+      if(r.bytesRead){
+        const entry=JSON.stringify({pid:process.pid,handleId,material,position,executing,
+          bytes:r.buffer.subarray(offset,offset+r.bytesRead).toString("base64")})+"\n";
+        fs.appendFileSync(join(directory,"physical-file-reads.ndjson"),entry);
+        if(material==="manifest")fs.appendFileSync(join(directory,"physical-manifest-read.ndjson"),entry);
+        await require("./material-result-fence.cjs").afterRead({pid:process.pid,handleId,material,position,executing,bytesRead:r.bytesRead});
+      }return r;
+    };
+  }
+  return handle;
 };
 require("node:module").syncBuiltinESMExports();
 app.setPath("userData",join(directory,"electron"));app.disableHardwareAcceleration();
@@ -57,7 +76,9 @@ async function main(){
     if(phase==="lifetime-profile"){await fsp.writeFile(path,cipher.encryptString("p05-profile"));return;}
     assert.equal(cipher.decryptString(await fsp.readFile(path)),"p05-profile","original test profile must be shared");
   }
-  const load=name=>import(pathToFileURL(join(__dirname,"../../dist/main",name)));
+  const mainDirectory=phase==="question-capture"&&process.env.HELARC_QUESTION_PRODUCER_MAIN||
+    join(__dirname,"../../dist/main");
+  const load=name=>import(pathToFileURL(join(mainDirectory,name)));
   const childCredentials=process.env.HELARC_P05_LIFETIME==="child"
     ?await require("./native-child-delivery-evidence.cjs").watchCredentials(directory,phase,load):null;
   const retirement=["retire","integrity","connection-retire","connection-integrity"].includes(process.env.HELARC_P05_LIFETIME)?require("./native-application-retirement.cjs"):null;
@@ -81,13 +102,69 @@ async function main(){
   host=createHelarcActivityHost(store,{diagnostics,report:async cycle=>{
     failure??=cycle.failures[0]?.error??cycle.runs.flatMap(x=>x.result.failures)[0]?.error??cycle.reconsiderations.flatMap(x=>x.result.failures)[0]?.error;
   }});
+  const continuityDriver=["work-continuity-driver","work-continuity-resume","work-continuity-legacy-resume"].includes(phase);
+  const viewMode=phase.startsWith("cold-work-view-")?phase.slice("cold-work-view-".length):null;
+  const timing=continuityDriver&&fs.existsSync(join(directory,"receipt-clock.json"))
+    ?JSON.parse(await fsp.readFile(join(directory,"receipt-clock.json"),"utf8")):null;
+  const approvalClock=phase.startsWith("approval-boundary-")||timing
+    ?require("./approval-clock.cjs").createClock(timing?.initial??new Date().toISOString(),"controlled-host-receipt"):null;
+  const replacement=phase==="work-continuity-resume"&&fs.existsSync(join(directory,"replacement-action-binding.json"));
+  const peerBinding=join(directory,replacement?"replacement-action-binding.json":"network-binding.json");
+  const legacyQuestion=["question-capture","question-restore"].includes(phase);
+  const primaryAction=(approvalClock||continuityDriver||legacyQuestion) && fs.existsSync(peerBinding)
+    ?(await import("./register-verification.mjs")).bindVerificationAction(JSON.parse(await fsp.readFile(peerBinding,"utf8"))):undefined;
+  const paidBinding=join(directory,"paid-verification-binding.json");
+  const paidAction=continuityDriver&&fs.existsSync(paidBinding)?
+    (await import("./register-verification.mjs")).bindVerificationAction(JSON.parse(await fsp.readFile(paidBinding,"utf8")),"paid_verification"):null;
+  const directActions=paidAction?time=>[...(primaryAction?.(time)??[]),...paidAction(time)]:primaryAction;
+  const alternateOrigin=continuityDriver&&fs.existsSync(join(directory,"alternate-origin.json"))
+    ?new URL(JSON.parse(await fsp.readFile(join(directory,"alternate-origin.json"),"utf8"))):null;
+  if(alternateOrigin)assert(alternateOrigin.hostname==="127.0.0.1"&&alternateOrigin.protocol==="http:"&&alternateOrigin.port);
+  const delegatedWork=continuityDriver&&fs.existsSync(join(directory,"delegated-work.json"))?
+    await require("./delegated-work-owner.cjs").open(store,JSON.parse(await fsp.readFile(join(directory,"delegated-work.json"),"utf8"))):null;
+  if(continuityDriver){
+    const dispatch=store.recordDispatchIntent.bind(store),finish=store.recordAttemptResult.bind(store);
+    store.recordDispatchIntent=async v=>{const receipt=await dispatch(v);
+      executingAttempts.set(receipt.recordId,{attempt:v.request.attempt.id,action:v.request.attempt.action.id});return receipt;};
+    store.recordAttemptResult=async v=>{const receipt=await finish(v);executingAttempts.delete(v.intentRecordId);return receipt;};
+  }
+  const restrictReply=continuityDriver&&fs.existsSync(join(directory,"scoped-reply-access.json"));
+  const viewAccess=viewMode||restrictReply?await require("./cold-work-view.cjs").access({viewMode:viewMode??"owner",directory,load,store}):null;
+  let excluded=null;
+  const scopedAccess=restrictReply?{actorId:viewAccess.actorId,permits:async(scope,target)=>{
+    if(excluded&&target.runId===excluded.runId&&target.request.protocol.kind===excluded.kind)return false;
+    return viewAccess.permits(scope,target);
+  }}:viewAccess;
+  const restrictOriginalReply=restrictReply?(runId,kind)=>{
+    assert(!excluded&&runId&&kind==="clarification");excluded={runId,kind};return {...excluded,actorId:viewAccess.actorId};
+  }:null;
+  const ownerPorts=continuityDriver?require("./work-continuity-ports.cjs").open(store):null;
   services=await createHelarcApplicationServices({userDataPath:directory,inspection,executions:store,activityHost:host,diagnostics,
-    ...(phase==="gate"?{}:{nativeExecutionEligibility:c=>c.protocol===protocol&&c.baseUrl===endpoint&&c.model==="controlled"?
+    ...(ownerPorts?{bindWorkPorts:ownerPorts.bind}:{}),
+    ...(scopedAccess?{humanReplyAccess:scopedAccess}:{}),
+    directActions,...(delegatedWork?{workChangeParticipants:delegatedWork.participants}:{}),
+    ...(approvalClock?{humanReceiptClock:approvalClock.facility}:{}),
+    ...(phase==="gate"?{}:{nativeExecutionEligibility:c=>c.protocol===protocol&&(c.baseUrl===endpoint||alternateOrigin?.origin===c.baseUrl)&&c.model==="controlled"?
       {available:true,reason:null}:{available:false,reason:"outside_controlled_application_scope"}})});
   const workspace=join(directory,"workspace");await fsp.mkdir(workspace,{recursive:true});
   const controller=services.controller;controller.selectWorkspacePath(workspace);
+  if(viewMode)return require("./cold-work-view.cjs").observe({viewMode,directory,load,store,services,viewAccess});
   if(retirement)return retirement.inspect({directory,store,phase,inspection});
   const api=services.providerConfigurations,manifest=join(directory,"application-provider.json");
+  if(phase.startsWith("approval-boundary-"))return require("./approval-boundary-host.cjs").run({
+    directory,phase,endpoint,services,store,inspection,clock:approvalClock,load,defaultProviderDraft});
+  if(ownerPorts){
+    try{return await require("./work-continuity-host.cjs").run({
+    directory,protocol,endpoint,services,store,inspection,delegatedWork,ownerPorts,restrictOriginalReply,clock:approvalClock,defaultProviderDraft,load,resuming:phase==="work-continuity-resume",
+    legacy:phase==="work-continuity-legacy-resume"});}finally{ownerPorts.close();}
+  }
+  if(phase==="question-reverse"||phase==="question-delegated")return require("./reverse-question-host.cjs").run({
+    directory,protocol,endpoint,services,store,inspection,defaultProviderDraft,delegated:phase==="question-delegated"});
+  if(["question-capture","question-probe","question-restore"].includes(phase)){
+    assert.equal(protocol,"ollama.chat");
+    return require("./question-continuity-host.cjs").run({
+      directory,phase,endpoint,services,store,inspection,app,defaultProviderDraft});
+  }
   let original;
   if(phase==="gate"||phase==="start"&&process.env.HELARC_WORK_ATTRIBUTION==="1"||phase==="refusal-seed"||phase==="siblings-seed"||phase==="stop-seed"||phase==="child-cancel-entry"||phase==="lifetime-seed"){
     const draft=defaultProviderDraft(protocol);

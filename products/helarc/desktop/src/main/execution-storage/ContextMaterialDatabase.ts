@@ -21,6 +21,7 @@ interface SearchProgress {input:ContextMaterialSearch; page:ContextMaterialSearc
 export interface ContextMaterialTransfer {readonly id: string; readonly sourceRunId: string; readonly recipientRunId: string;
   readonly references: readonly ContextMaterialRef[]; readonly basis: {readonly kind: "assignment" | "result" | "continuation" | "working_view" | "frozen_request" | "prepared_read"; readonly id: string};}
 export type ContextMaterialCommand =
+  | {kind:"receive_published_report";parent:string;child:string;result:{id:string;revision:string}}
   | {kind:"search_scope";runId:string}
   | {kind: "read"; runId: string; input: ContextMaterialRead; invocationId: string}
   | {kind: "search"; runId: string; input: ContextMaterialSearch; invocationId: string; finish?: boolean}
@@ -29,7 +30,8 @@ export type ContextMaterialCommand =
   | {kind: "release"; consumerId: string}
   | {kind: "validate"; runId: string; references: readonly ContextMaterialRef[]};
 export interface MaterialSearchScopes {readonly legacy:number;readonly custody:number;}
-export type ContextMaterialValue = ContextMaterialPage | ContextMaterialSearchPage | MaterialSearchScopes | {kind:"search_progress"} | null;
+export type ContextMaterialValue = ContextMaterialPage | ContextMaterialSearchPage | MaterialSearchScopes | {kind:"search_progress"} |
+  {kind:"report_reception";status:"accepted"|"closed"} | null;
 
 /** Derived views and durable source holds share the authoritative execution transaction. */
 export class ContextMaterialDatabase {
@@ -161,7 +163,7 @@ export class ContextMaterialDatabase {
   searchFrontier(runId:string):number {
     return (this.sql("SELECT COALESCE(MAX(sequence),0) AS frontier FROM context_material_members WHERE run_id=?").get(runId) as {frontier:number}).frontier;
   }
-  command(command: Exclude<ContextMaterialCommand,{kind:"search_scope"}>): ContextMaterialValue {
+  command(command: Exclude<ContextMaterialCommand,{kind:"search_scope"|"receive_published_report"}>): ContextMaterialValue {
     if (command.kind === "prepare" || command.kind === "accept") {
       this.db.transaction(() => command.kind === "prepare" ? this.prepare(command.transfer) : this.accept(command.transfer))(); return null;
     }

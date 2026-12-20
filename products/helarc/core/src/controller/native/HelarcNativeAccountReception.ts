@@ -1,3 +1,4 @@
+import {freezeNativeInputUse} from "./HelarcNativeInputUse.js";
 import {modelInputValueDigest as digest,assessInputCapacity} from "@agent-anything/model-interaction/input";
 import {containsMaterialRange,type MaterialHold,type MaterialAccess,type MaterialReadPage,type MaterialAccessDescription} from "@agent-anything/context/custody";
 import type {RepresentationRecord,RepresentationJudgment} from "@agent-anything/context/representation";
@@ -155,12 +156,12 @@ export async function prepareHelarcNativeAccountReception(i:HelarcNativeAccountR
   });
   const realization=realizeHelarcNativeInput(manifest,{body:JSON.stringify(body),digest:digest(body)},i.continuity);
   const omitted=manifest.groups.slice(0,realization.prefixGroups).reduce((count,g)=>count+g.items.length,0);
-  const selected:HelarcRetainedNativeInput={kind:"helarc_native_input",manifest,...realization,
+  const selected:HelarcRetainedNativeInput=freezeNativeInputUse({kind:"helarc_native_input",manifest,...realization,
     workingSources:realized.sources,...(presentations.length?{resultPresentations:presentations.map(p=>{
       const index=Number(p.position.split("/").at(-1))-omitted;
       if(index<0)throw new TypeError("native_result_presentation_already_in_predecessor");
       return {...p,position:`/${path}/${index}`};
-    })}:{})};
+    })}:{})});
   const measurement=i.measurement?await (()=>{
     if(!p.measurement)throw new TypeError("native_account_measurement_unavailable");
     return p.measurement.measure({activity:i.activity,native:selected,inputId:i.inputId,selection:i.measurement},signal);

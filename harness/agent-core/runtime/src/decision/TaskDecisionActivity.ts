@@ -113,6 +113,11 @@ interface ModelOriginCandidate {
 
 export type StateTransitionCandidate =
   | ModelOriginCandidate & {
+      readonly kind:"state_transition";
+      readonly transition:"work_change";
+      readonly input:import("../execution-coordinator/WorkArrangementPort.js").WorkChangeProposal;
+    }
+  | ModelOriginCandidate & {
       readonly kind: "state_transition";
       readonly transition: "plan_update";
       readonly input: unknown;

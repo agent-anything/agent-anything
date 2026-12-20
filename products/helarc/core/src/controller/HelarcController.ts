@@ -1,3 +1,4 @@
+import {bindWorkChange} from "./HelarcWorkChangeControl.js";
 import {
   TaskDecisionActivityError,
   requireTurnTaskInput,
@@ -376,6 +377,7 @@ function bindModelCall(
       modelCallRef: call.modelCallRef,
     });
   }
+  if(binding.control==="propose_work_change")return bindWorkChange(call,binding.scope,input.runId);
   if (binding.control !== "update_plan") throw new TypeError("Output control must be interpreted before candidate binding.");
   return Object.freeze({
       kind: "state_transition",

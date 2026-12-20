@@ -82,6 +82,7 @@ export interface HelarcEffectSummary {
 }
 
 export type HelarcRunActionSettlementStatus =
+  | "pending_decision"
   | OperationResult["status"]
   | "applied"
   | "no_change"
@@ -611,6 +612,8 @@ function runActionStatus(
     case "descendant_progress": return "succeeded";
     case "descendant_result_transfer": return observation.payload.status;
     case "plan_update": return observation.payload.result.status;
+    case "work_change": return observation.payload.disposition.kind==="accepted"?"applied":
+      observation.payload.disposition.kind==="not_accepted"?"rejected":"pending_decision";
     case "handoff": return observation.payload.status;
   }
 }

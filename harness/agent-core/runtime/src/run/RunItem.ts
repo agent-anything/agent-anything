@@ -41,7 +41,7 @@ export interface ControllerToolExposureRecord {
 }
 
 export type RuntimeRunActionSubject =
-  | { readonly kind: "state_transition"; readonly transition: "plan_update" | "handoff" }
+  | { readonly kind: "state_transition"; readonly transition: "plan_update" | "handoff" | "work_change" }
   | { readonly kind: "operation"; readonly invocationId: string | null; readonly requestOrigin: "automatic_stage" | "controller_protocol" | "tool_request" | "composite" | "descendant" }
   | { readonly kind: "tool"; readonly toolCallId: string }
   | { readonly kind: "model_call_rejection"; readonly modelCallRef: ModelCallRef }

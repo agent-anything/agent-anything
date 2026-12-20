@@ -64,6 +64,7 @@ const focusedPublicSubpaths = new Map([
     "@agent-anything/test-support",
     new Set([
       "@agent-anything/test-support/context-continuity-evaluation",
+      "@agent-anything/test-support/registration-peer",
       "@agent-anything/test-support/evaluation-targets/helarc",
     ]),
   ],

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {snapshotWorkChangeScope,workChangeDefinition,type HelarcWorkChangeScope} from "./HelarcWorkChangeControl.js";
 import {TaskResponseBindingError} from "@agent-anything/agent-runtime/decision";
 import {modelInputValueDigest} from "@agent-anything/model-interaction/input";
 import {
@@ -27,6 +28,7 @@ export function createHelarcModelCallableCatalog(input: {
   readonly controlGuidance: HelarcControllerControlGuidance;
   readonly planLimits: PlanLimits;
   readonly hasPlan: boolean;
+  readonly workChangeScope?:HelarcWorkChangeScope;
 }): HelarcModelCallableCatalog {
   if (
     input.toolExposure.selectionRevision !==
@@ -44,6 +46,8 @@ export function createHelarcModelCallableCatalog(input: {
     }),
   );
   const controlBindings: readonly HelarcModelCallableBinding[] = Object.freeze([
+    ...(input.workChangeScope?[{kind:"control",callableName:"propose_work_change",control:"propose_work_change",
+      scope:snapshotWorkChangeScope(input.workChangeScope,input.toolExposure.controllerRequestId)} as const]:[]),
     Object.freeze({kind: "control" as const, callableName: "final_result" as const, control: "final_result" as const}),
     Object.freeze({
       kind: "control" as const,
@@ -70,6 +74,7 @@ export function createHelarcModelCallableCatalog(input: {
     if (binding.kind === "tool") {
       return toolDefinition(binding, input.toolExposure, input.toolGuidance);
     }
+    if(binding.control==="propose_work_change")return workChangeDefinition(binding.scope);
     const definition = controlDefinitions.get(binding.control);
     if (definition === undefined) {
       throw new TypeError(`Helarc Controller Control Guidance is missing '${binding.control}'.`);
@@ -129,6 +134,10 @@ export function restoreHelarcCallableCatalog(request:ProviderRequest,exposure:To
       const tool=exposure.catalog.tools.find(t=>t.name===binding.toolName&&toolRevisionKey(t.ref)===toolRevisionKey(binding.tool));
       if(!tool||modelInputValueDigest(tool.binding)!==modelInputValueDigest(binding.binding)||portableToolCallableName(tool.name,tool.fingerprint)!==binding.callableName)
         throw new TaskResponseBindingError("helarc_callable_exposure_mismatch");
+    } else if(binding.kind==="control" && binding.control==="propose_work_change" && binding.callableName===binding.control){
+      const scope=snapshotWorkChangeScope(binding.scope,exposure.controllerRequestId);
+      if(modelInputValueDigest(workChangeDefinition(scope))!==modelInputValueDigest(definitions.find(d=>d.name===binding.control)))
+        throw new TaskResponseBindingError("helarc_callable_control_invalid");
     } else if(binding.kind!=="control"||binding.control!==binding.callableName||!["update_plan","final_result"].includes(binding.control))throw new TaskResponseBindingError("helarc_callable_control_invalid");
   }
   return Object.freeze({...structuredClone(retained),definitions});

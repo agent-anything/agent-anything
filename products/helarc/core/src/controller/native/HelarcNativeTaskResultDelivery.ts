@@ -36,11 +36,28 @@ export function presentHelarcNativeTaskResults(prepared:HelarcNativeRunTask,inpu
   return {wire:{body:JSON.stringify(body),digest:digest(body)},resultPresentations};
 }
 
+/** Read only items in the frozen wire. This establishes position and bytes, never receipt. */
+export function readHelarcBoundResultParts(prepared:HelarcNativeRunTask) {
+  const body=JSON.parse(prepared.wire.body);
+  if(digest(body)!==prepared.wire.digest||!Array.isArray(prepared.results)||
+    new Set(prepared.results.map(r=>r.position)).size!==prepared.results.length||
+    new Set(prepared.results.map(r=>r.callId)).size!==prepared.results.length)
+    throw new TypeError("native_result_delivery_incomplete");
+  return prepared.results.map(mapping=>{
+    const match=/^\/(input|messages)\/(0|[1-9]\d*)$/.exec(mapping.position);
+    const item=match?body[match[1]!]?.[Number(match[2])]:null;
+    if(!item||digest(item)!==mapping.contentDigest)throw new TypeError("native_result_delivery_position_changed");
+    const text=item.type==="function_call_output"?item.output:item.role==="tool"?item.content:null;
+    if(typeof text!=="string")throw new TypeError("native_result_delivery_content_changed");
+    return {mapping,item,value:JSON.parse(text)};
+  });
+}
+
 /** Actual native positions, not text search or inference from a result's publication. */
 export function helarcNativeTaskResultDeliveries(prepared:HelarcNativeRunTask,input:ResultInput):
   readonly {readonly result:ModelToolResult;readonly position:string;readonly contentDigest:string}[] {
   if(!Array.isArray(prepared.results)||input.runId!==prepared.binding.scope.runId)throw new TypeError("native_result_delivery_basis_missing");
-  const body=JSON.parse(prepared.wire.body),settlements="interaction" in input?helarcNativeTaskResultSources(input).results:input.results;
+  const settlements="interaction" in input?helarcNativeTaskResultSources(input).results:input.results;
   if(prepared.results.length!==settlements.length||new Set(prepared.results.map(r=>r.callId)).size!==prepared.results.length)
     throw new TypeError("native_result_delivery_incomplete");
   const presentations=prepared.resultPresentations??[];
@@ -48,13 +65,10 @@ export function helarcNativeTaskResultDeliveries(prepared:HelarcNativeRunTask,in
     presentations.some(p=>!prepared.results.some(r=>r.callId===p.slot.callId&&r.position===p.position))||
     new Set(presentations.map(p=>digest({callId:p.slot.callId,path:p.slot.contentPath}))).size!==presentations.length)
     throw new TypeError("native_result_presentation_invalid");
-  return prepared.results.map(mapping=>{
-    const match=/^\/(input|messages)\/(\d+)$/.exec(mapping.position),item=match?body[match[1]!]?.[Number(match[2])]:null;
+  return readHelarcBoundResultParts(prepared).map(({mapping,item,value})=>{
     const result=settlements.find(s=>s.modelCallRef.id===mapping.callId);
-    if(!item||!result||digest(item)!==mapping.contentDigest)throw new TypeError("native_result_delivery_position_changed");
-    const text=item.type==="function_call_output"?item.output:item.role==="tool"?item.content:null;
-    if(typeof text!=="string")throw new TypeError("native_result_delivery_content_changed");
-    const value=JSON.parse(text),presentations=(prepared.resultPresentations??[]).filter(p=>p.slot.callId===mapping.callId);
+    if(!result)throw new TypeError("native_result_delivery_position_changed");
+    const presentations=(prepared.resultPresentations??[]).filter(p=>p.slot.callId===mapping.callId);
     if(presentations.length&&!prepared.selectedInputId)throw new TypeError("native_result_presentation_not_selected");
     const replacements=presentations.map(p=>{
       const declaration=helarcResultTextDeclaration(result,"original", "1");

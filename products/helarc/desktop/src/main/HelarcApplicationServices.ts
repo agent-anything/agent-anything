@@ -1,5 +1,6 @@
 import {join} from "node:path";
 import {HelarcMainController} from "./HelarcMainController.js";
+import {openHelarcLocalReplyIdentity} from "./run/HelarcLocalReplyIdentity.js";
 import type {RegisterHelarcIpcInput} from "./ipc.js";
 import type {HelarcExecutionStore} from "./execution-storage/HelarcExecutionStore.js";
 import type {HelarcInspection} from "./inspection/HelarcInspection.js";
@@ -39,6 +40,16 @@ import type {ProviderExecutionEligibility} from "../shared/ProviderSettingsApi.j
 /** One application composition. Windows attach views; they do not recreate execution owners. */
 export async function createHelarcApplicationServices(input:{
   readonly userDataPath:string;
+  readonly humanReceiptClock?: import("./HelarcMainController.js").HelarcMainControllerInput["humanReceiptClock"];
+  readonly directActions?:import("./HelarcMainController.js").HelarcMainControllerInput["directActions"];
+  readonly retainedParticipants?:import("./HelarcMainController.js").HelarcMainControllerInput["retainedParticipants"];
+  readonly bindWorkPorts?:import("./HelarcMainController.js").HelarcMainControllerInput["bindWorkPorts"];
+  readonly workChangeParticipants?:import("./HelarcMainController.js").HelarcMainControllerInput["workChangeParticipants"];
+  readonly interactionReviewParticipant?:import("./HelarcMainController.js").HelarcMainControllerInput["interactionReviewParticipant"];
+  readonly answerDeliveryOwner?:import("./HelarcMainController.js").HelarcMainControllerInput["answerDeliveryOwner"];
+  readonly reportPublisher?:import("./HelarcMainController.js").HelarcMainControllerInput["reportPublisher"];
+  readonly childHistoryOwner?:import("./HelarcMainController.js").HelarcMainControllerInput["childHistoryOwner"];
+  readonly humanReplyAccess?: import("./HelarcMainController.js").HelarcMainControllerInput["humanReplyAccess"];
   readonly inspection:HelarcInspection;
   readonly executions:HelarcExecutionStore;
   readonly diagnostics:HelarcExecutionDiagnostics;
@@ -46,6 +57,10 @@ export async function createHelarcApplicationServices(input:{
   readonly nativeExecutionEligibility?:(configuration:ProviderConfiguration)=>ProviderExecutionEligibility;
 }):Promise<Omit<RegisterHelarcIpcInput,"window">&{readonly close:()=>Promise<void>}> {
   const {userDataPath,inspection,executions,diagnostics,activityHost}=input;
+  const replyAccess=input.humanReplyAccess??{
+    actorId:await openHelarcLocalReplyIdentity(userDataPath,new ElectronSafeStorageCredentialCipher()),
+    permits:executions.permitsOriginalReply.bind(executions)
+  };
   const instructionSettingsStore=new FileHelarcInstructionSettingsStore(join(userDataPath,"instruction-settings.json"));
   const contextSettingsStore=new FileHelarcContextSettingsStore(join(userDataPath,"context-settings.json"));
   const providerCredentialStore=createElectronProviderCredentialStore(userDataPath);
@@ -79,6 +94,14 @@ export async function createHelarcApplicationServices(input:{
     await custody?.replay((after,limit) => configurations.events(after,limit));
   }, event => custody?.observe(event),(after,limit)=>connectionRetention.reconcilePage(after,limit));
   const controller=new HelarcMainController({activityHost,executionDiagnostics:diagnostics,executionStore:executions,
+    humanReceiptClock:input.humanReceiptClock,
+    directActions:input.directActions,
+    retainedParticipants:input.retainedParticipants,bindWorkPorts:input.bindWorkPorts,
+    workChangeParticipants:input.workChangeParticipants,
+    interactionReviewParticipant:input.interactionReviewParticipant,
+    reportPublisher:input.reportPublisher,answerDeliveryOwner:input.answerDeliveryOwner,
+    childHistoryOwner:input.childHistoryOwner,
+    humanReplyAccess:replyAccess,
     connectionRetention,
     async bindNativeRun(configuration,productRunId){
       const original=await configurations.get(configuration.id,configuration.revision);

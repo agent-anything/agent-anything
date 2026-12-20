@@ -8,6 +8,46 @@ const STARTED_AT = "2026-08-23T00:00:00.000Z";
 const DEADLINE_AT = "2026-08-23T00:01:00.000Z";
 
 describe("RunTreeExecution", () => {
+  it("keeps an explicitly entrusted revision under its Parent but grants dispatch only to the named Child",()=>{
+    const tree=createTree({maxTotalDescendantRuns:2,maxActiveDescendantRuns:2,maxDescendantDepth:1});
+    const owner="run-root",fact=(id:string)=>({owner:"task",kind:"evidence",id,revision:"1"});
+    for(const [i,id] of ["A","B"].entries())expect(reserve(tree,tree.rootLineage,owner,id,i+1).status).toBe("accepted");
+    const work={run:{id:owner},id:"network",revision:"1"},origin={work,condition:fact("approval")};
+    const execution={executorRunId:"A",relationId:"relation-A",parentRunActionId:action(owner,1).id};
+    expect(()=>tree.entrustActionWork(origin,"register",{...execution,executorRunId:"B"})).toThrow("assignment_mismatch");
+    tree.entrustActionWork(origin,"register",execution);
+    const claim={work,subject:{action:{id:"register"},revision:1},attempt:{action:{id:"register"},id:"attempt",ordinal:1}};
+    const saved=tree.checkpoint();
+    const proposal={ref:fact("proposal"),replace:[work] as const,preserve:[],replacement:fact("replacement"),evidence:[fact("read")],constraints:[]};
+    const assess=()=>({basis:[fact("matched")] as const,successors:[{...work,revision:"2"}] as const,remaining:[]});
+    for(const id of [owner,"B"])expect(()=>tree.claimWork(id,claim)).toThrow("scope_invalid");
+    expect(()=>tree.proposeWorkChange("A",proposal,assess)).toThrow("scope_invalid");
+    expect(tree.proposeWorkChange(owner,proposal,assess).kind).toBe("accepted");
+    expect(tree.claimWork("A",claim).kind).toBe("withheld");
+    const other=RunTreeExecution.restore(saved,()=>STARTED_AT);
+    expect(other.claimWork("A",claim).kind).toBe("eligible");
+    expect(other.proposeWorkChange(owner,proposal,assess)).toMatchObject({reason:"original_dispatch_claimed"});
+    const resumed=RunTreeExecution.restore(tree.checkpoint(),()=>STARTED_AT);
+    expect(resumed.workOrigin("B","register")).toBeNull();
+    expect(resumed.readWorkClaim("A",claim)).toEqual(tree.readWorkClaim("A",claim));
+    expect(()=>RunTreeExecution.restore({...saved,workArrangements:saved.workArrangements!.map(e=>e.kind==="entrusted"?
+      {...e,execution:{...execution,parentRunActionId:action(owner,2).id}}:e)},()=>STARTED_AT)).toThrow("assignment_mismatch");
+  });
+  it("routes an original recipient only along its own branch, including after recovery",()=>{
+    const tree=createTree({maxTotalDescendantRuns:3,maxActiveDescendantRuns:3,maxDescendantDepth:2});
+    const a=reserve(tree,tree.rootLineage,"run-root","A",1);
+    expect(a.status).toBe("accepted");
+    if(a.status!=="accepted")throw Error("missing A");
+    expect(reserve(tree,tree.rootLineage,"run-root","B",2).status).toBe("accepted");
+    expect(reserve(tree,a.lineage,"A","A1",1).status).toBe("accepted");
+    for(const source of [tree,RunTreeExecution.restore(tree.checkpoint(),()=>STARTED_AT)]){
+      expect(source.directBranchTo("run-root","A1")).toEqual({relationId:"relation-A",childRunId:"A"});
+      expect(source.directBranchTo("A","A1")).toEqual({relationId:"relation-A1",childRunId:"A1"});
+      expect(source.directBranchTo("run-root","B")).toEqual({relationId:"relation-B",childRunId:"B"});
+      for(const [from,to] of [["B","A1"],["A","B"],["A1","A"],["A","A"],["run-root","unknown"]])
+        expect(source.directBranchTo(from!,to!)).toBeNull();
+    }
+  });
   it("rejects a duplicate relation before allocating a Child or changing resources", () => {
     const tree = createTree({maxTotalDescendantRuns: 3, maxActiveDescendantRuns: 3, maxDescendantDepth: 2});
     reserve(tree, tree.rootLineage, "run-root", "child-a", 1);

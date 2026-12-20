@@ -1,3 +1,4 @@
+import { interactionRequestKey as requestKey } from "../protocol/index.js";
 import {
   snapshotInteractionRequestRef,
   type InteractionRequestRef,
@@ -225,18 +226,4 @@ function assertSameRequest(
       path,
     );
   }
-}
-
-function requestKey(input: InteractionRequestRef): string {
-  return [
-    input.protocol.owner,
-    input.protocol.kind,
-    input.protocol.revision,
-    input.id,
-    input.requestVersion,
-    input.subject.owner,
-    input.subject.kind,
-    input.subject.id,
-    input.subject.revision,
-  ].join(":" );
 }

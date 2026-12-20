@@ -3,8 +3,13 @@ import type { InspectionContentInput, InspectionJson, InspectionRecordInput } fr
 import type { InspectionRecorder } from "../recording/index.js";
 import { inspectionContentId, inspectionLink } from "./ProviderInspectionAdapter.js";
 import { ProtocolEvidenceInspectionAdapter } from "./ProtocolEvidenceInspectionAdapter.js";
+import { ActionExecutionInspectionAdapter } from "./ActionExecutionInspectionAdapter.js";
 import { nativeModelSourceKey } from "@agent-anything/model-interaction/protocol";
+import {createHash} from "node:crypto";
 
+function publishedRef(r:InspectionRecorder,runId:string,f:{owner:string;kind:string;id:string;revision:string}){
+  return r.ref(f.owner,"event",f.kind+":"+createHash("sha256").update(f.id).digest("hex"),runId,f.revision);
+}
 export class RunExecutionInspectionAdapter implements RunExecutionObserver {
   constructor(private readonly recorder: InspectionRecorder) {}
   observe(value: RunExecutionObservation): void {
@@ -12,7 +17,137 @@ export class RunExecutionInspectionAdapter implements RunExecutionObserver {
     const ref = (owner: string, kind: Parameters<InspectionRecorder["ref"]>[1], id: string, revision: string | null = null) => r.ref(owner, kind, id, value.runId, revision);
     const run = ref("runtime", "run", value.runId);
     const content = (name: string, data: unknown, stage: string): InspectionContentInput[] => [{ name, class: "agent", stage, mediaType: "application/json", value: data as InspectionJson }];
-    if (value.kind === "execution_recovery") {
+    if(value.kind==="answer_first_delivery"){
+      const {terms,firstUse}=value.delivery,request=ref(terms.request.protocol.owner,"request",terms.request.id,String(terms.request.requestVersion));
+      const source=(f:Parameters<typeof publishedRef>[2])=>publishedRef(r,value.runId,f);
+      r.offer({subject:request,occurredAt:value.occurredAt,payload:{kind:"event",sequence:null,code:terms.mode,
+        name:firstUse?"interaction.answer.first_use":"interaction.answer.first_use_promised"},
+        links:[inspectionLink("binding",request,source(terms.basis)),...(firstUse?[inspectionLink("delivers",request,source(firstUse.input)),
+          inspectionLink("includes",source(firstUse.input),source(firstUse.part)),inspectionLink("settles",source(firstUse.acceptance),request)]:[])],
+        contents:content("Original answer delivery",value.delivery,"committed")});
+    }else if(value.kind==="interaction_condition"||value.kind==="interaction_review"){
+      const v=value,original=v.kind==="interaction_review"?v.review.request:v.request,w=v.origin.work;
+      const request=ref(original.protocol.owner,"request",original.id,String(original.requestVersion));
+      const work=r.ref("execution-coordination","event",w.id,w.run.id,w.revision);
+      const src=(f:Parameters<typeof publishedRef>[2])=>publishedRef(r,w.run.id,f);
+      const condition=src({...v.origin.condition,kind:"work_condition"});
+      if(v.kind==="interaction_condition"){
+        r.offer({subject:request,occurredAt:v.occurredAt,payload:{kind:"event",sequence:null,code:null,name:"interaction.condition."+v.stage},
+          links:[inspectionLink("binding",request,condition),inspectionLink("binding",condition,work)]});
+      }else{
+        const {decision,receipt,trigger}=v.review,custody=src(decision.custody),route=decision.route;
+        const target=route.kind==="publish_successor"?ref(route.successor.protocol.owner,"request",route.successor.id,String(route.successor.requestVersion)):
+          src(route.kind==="await_source"?route.wake:route.kind==="transfer"?route.target:route.limitation);
+        r.offer({subject:custody,occurredAt:v.occurredAt,payload:{kind:"event",sequence:null,code:route.kind,
+          name:receipt?"interaction.review.receipt":"interaction.review.accepted"},
+          links:[inspectionLink("binding",request,custody),inspectionLink("observes",custody,src(trigger)),
+            inspectionLink("observes",custody,src(decision.basis)),inspectionLink("binding",custody,target),
+            ...(receipt?[inspectionLink("settles",src(receipt),custody)]:[])]});
+      }
+    }else if(value.kind==="dormant_interaction_receipt"){
+      const receipt=ref("interaction","event",value.receiptId),request=ref(value.request.protocol.owner,"request",value.request.id,String(value.request.requestVersion));
+      r.offer({subject:receipt,occurredAt:value.occurredAt,payload:{kind:"event",name:"interaction.submission.received",sequence:null,code:null},
+        links:[inspectionLink("contains",run,receipt),inspectionLink("binding",request,receipt),
+          inspectionLink("includes",ref("execution-store","contribution",value.commitId),receipt)],
+        contents:content("Original submission receipt",{submissionId:value.submissionId,request:value.request,commitId:value.commitId},"received")});
+    } else if(value.kind==="action_approval_applied"){
+      const grant=ref("permission","event",value.coverageId),request=ref(value.request.protocol.owner,"request",value.request.id,String(value.request.requestVersion));
+      r.offer({subject:grant,occurredAt:value.occurredAt,payload:{kind:"event",name:"approval.action_coverage.applied",sequence:null,code:null},
+        links:[inspectionLink("produces",request,grant),inspectionLink("binding",grant,ref("action-execution","action",value.actionId)),
+          inspectionLink("produces",ref(value.application.owner,"event",value.application.applicationId),grant)]});
+    } else if(value.kind==="work_arrangement"){
+      const e=value.entry;
+      const workRef=(w:{run:{id:string};id:string;revision:string})=>r.ref("execution-coordination","event",w.id,w.run.id,w.revision);
+      const owner=e.kind==="entrusted"?e.origin.work.run.id:e.kind==="claim"?e.input.work.run.id:e.runId;
+      const decisionRef=(d:Parameters<typeof publishedRef>[2])=>publishedRef(r,owner,d);
+      if(e.kind==="condition_observed"){
+        const v=e.finding,subject=decisionRef(v.fact),condition=decisionRef({...v.condition,kind:"work_condition"});
+        r.offer({subject,occurredAt:value.occurredAt,payload:{kind:"event",sequence:value.sequence,name:"work.condition."+v.status,code:null},
+          links:[inspectionLink("observes",subject,condition),...(v.previous?[inspectionLink("binding",decisionRef(v.previous),subject)]:[])]});return;
+      }
+      if(e.kind==="dependency_registered"){
+        const {use,basis}=e.registration,work=workRef(use.work);
+        const condition=decisionRef({...use.condition,kind:"work_condition"});
+        const registration=decisionRef({owner:"execution-coordination",kind:"condition_use",revision:"1",
+          id:JSON.stringify([use.work.id,use.work.revision,use.condition.owner,use.condition.id,use.condition.revision])});
+        r.offer({subject:registration,occurredAt:value.occurredAt,
+          payload:{kind:"event",name:"work.dependency.registered",sequence:value.sequence,code:null},
+          links:[inspectionLink("binding",work,registration),inspectionLink("binding",registration,condition),
+            inspectionLink("observes",registration,decisionRef(basis.arrangement)),inspectionLink("observes",registration,decisionRef(basis.requirement))],
+          contents:content("Registered work dependency",e.registration,"committed")});return;
+      }
+      const subject=e.kind==="entrusted"?workRef(e.origin.work):decisionRef(
+        e.result.kind==="pending_decision"?e.result.custody:e.result.decision);
+      const links=[inspectionLink("contains",run,subject)];
+      // One relation per observation: increasing the affected scope must not make
+      // the original decision exceed the recorder's per-record admission limit.
+      const relation=(at:typeof subject,name:string,link:ReturnType<typeof inspectionLink>,original?:unknown)=>
+        r.offer({subject:at,occurredAt:value.occurredAt,payload:{kind:"event",name:"work.relation."+name,sequence:value.sequence,code:null},
+          links:[link],...(original?{contents:content("Original source reference",original,"bound")}:{})});
+      if(e.kind==="entrusted"){
+        relation(subject,"original_condition",inspectionLink("binding",subject,decisionRef({...e.origin.condition,kind:"work_condition"})),e.origin);
+        links.push(inspectionLink("binding",r.ref("action-execution","action",e.actionId,e.execution?.executorRunId??owner,null),subject));
+        if(e.execution)links.push(inspectionLink("binding",r.ref("runtime","action",e.execution.parentRunActionId,owner,null),subject));
+      }
+      if(e.kind==="claim")links.push(inspectionLink("binding",workRef(e.input.work),subject),
+        inspectionLink("binding",ref("action-execution","attempt",e.input.subject.action.id+":"+e.input.attempt.id),subject));
+      if(e.kind==="claim" && e.result.kind==="withheld")
+        for(const basis of e.result.basis)relation(subject,"withheld_by",inspectionLink("binding",decisionRef(basis),subject),basis);
+      if(e.kind==="withdrawal"){
+        links.push(inspectionLink("binding",workRef(e.input.work),subject),inspectionLink("produces",decisionRef(e.input.ref),subject));
+      }
+      if(e.kind==="send_right"){
+        const c=e.claim;
+        links.push(inspectionLink("binding",workRef(c.work),subject),
+          inspectionLink("binding",r.ref("action-execution","attempt",c.subject.action.id+":"+c.attempt.id,e.executorRunId),subject));
+        if(e.withdrawal)links.push(inspectionLink("observes",subject,decisionRef(e.withdrawal)));
+      }
+      if(e.kind==="observation"){
+        const original=e.input.claim,work=workRef(original.work);
+        const attempt=r.ref("action-execution","attempt",original.subject.action.id+":"+original.attempt.id,e.executorRunId);
+        links.push(inspectionLink("binding",work,subject),inspectionLink("produces",decisionRef(e.input.ref),subject),
+          inspectionLink("observes",subject,attempt));
+        relation(subject,"observation_withdrawal",inspectionLink("observes",subject,decisionRef(e.input.withdrawal)));
+        if(e.result.kind==="observation_recorded"&&e.result.finding.source==="original_observer"){
+          new ActionExecutionInspectionAdapter(r).observe({kind:"attempt_observed",runId:e.executorRunId,
+            actionId:original.subject.action.id,attemptId:original.attempt.id,occurredAt:value.occurredAt,
+            status:e.result.finding.status,evidenceRefs:e.result.finding.evidenceRefs,code:e.result.finding.code});
+        }
+        if(e.result.kind==="observation_recorded")for(const id of e.result.finding.evidenceRefs){
+          const basis=r.ref("action-execution","event","observation:"+createHash("sha256").update(id).digest("hex"),e.executorRunId);
+          relation(subject,"original_observation",inspectionLink("observes",subject,basis));
+        }
+      }
+      if(e.kind==="proposal"){
+        const p=ref(e.input.ref.owner,"control",e.input.ref.id,e.input.ref.revision);
+        r.offer({subject:p,occurredAt:value.occurredAt,payload:{kind:"event",name:"work.change.proposed",sequence:value.sequence,code:null},
+          links:e.input.ref.owner==="runtime" && e.input.ref.kind==="model_call"?[inspectionLink("trigger",ref("runtime","call",e.input.ref.id),p)]:[],
+          contents:content("Original work proposal",{ref:e.input.ref,replacement:e.input.replacement,rationale:e.input.rationale??null},"proposed")});
+        links.push(inspectionLink("produces",p,subject));
+        for(const work of e.input.replace)relation(subject,"replaces",inspectionLink("binding",workRef(work),subject));
+        for(const work of e.input.preserve)relation(p,"preserves",inspectionLink("binding",workRef(work),p));
+        for(const name of ["evidence","constraints"] as const)for(const source of e.input[name])
+          relation(p,name,inspectionLink("observes",p,decisionRef(source)),source);
+        if(e.assessment)for(const basis of e.assessment.basis)
+          relation(subject,"assessed_basis",inspectionLink("observes",subject,decisionRef(basis)),basis);
+        if(e.result.kind==="accepted"){
+          for(const work of e.result.revisions)relation(subject,"successor",inspectionLink("produces",subject,workRef(work)));
+          for(const use of e.result.remaining){
+            relation(subject,"remaining_condition",inspectionLink("binding",subject,workRef(use.work)),use);
+            relation(workRef(use.work),"required_condition",inspectionLink("binding",workRef(use.work),decisionRef({...use.condition,kind:"work_condition"})));
+          }
+        }
+        if(e.result.kind==="not_accepted" && e.result.reason==="original_dispatch_claimed")
+          for(const basis of e.result.basis)relation(subject,"occupied_by",inspectionLink("binding",decisionRef(basis),subject),basis);
+      }
+      r.offer({subject,occurredAt:value.occurredAt,payload:{kind:"event",sequence:value.sequence,
+        name:e.kind==="entrusted"?"work.entrusted":e.kind==="withdrawal"?"work.withdrawal.received":e.kind==="send_right"?"work.send_right."+e.result.kind:e.kind==="observation"?"work.attempt."+e.result.kind:(e.kind==="claim"?"work.dispatch.":"work.change.")+e.result.kind,
+        code:e.kind==="proposal"&&e.result.kind==="not_accepted"?e.result.reason:null},links,contents:content("Work decision record",
+          e.kind==="proposal"?{proposal:e.input.ref,outcome:e.result.kind,
+            decision:e.result.kind==="pending_decision"?e.result.custody:e.result.decision,
+            ...(e.result.kind==="pending_decision"?{successorOwner:e.result.successorOwner,deliveryCommitment:e.result.deliveryCommitment}:{}),
+            ...(e.result.kind==="not_accepted"?{reason:e.result.reason}:{})}:e,"committed")});
+    } else if (value.kind === "execution_recovery") {
       const recovery = ref("runtime", "operation", value.recoveryId);
       const checkpoint = value.checkpointId ? ref("execution-store", "contribution", value.checkpointId, String(value.revision)) : null;
       r.offer({subject: recovery, occurredAt: value.occurredAt,
@@ -56,6 +191,9 @@ export class RunExecutionInspectionAdapter implements RunExecutionObserver {
         contents: content("Operation binding resolution", value.resolution, "resolved")});
     } else if (value.kind === "operation_result") {
       const result = ref("operations", "contribution", value.result.ref.id);
+      const publication=publishedRef(r,value.runId,{owner:value.result.semanticOwner,kind:"operation_result",id:value.result.ref.id,revision:value.result.binding.revision});
+      r.offer({subject:publication,occurredAt:value.occurredAt,payload:{kind:"event",name:"operation.result.source",sequence:null,code:null},
+        links:[inspectionLink("produces",result,publication)]});
       r.offer({subject: result, occurredAt: value.occurredAt, payload: {kind: "event", name: "operation.result", sequence: null, code: value.result.failure?.code ?? null},
         links: [inspectionLink("produces", ref("operations", "operation", value.invocationId), result),
           ...value.result.lowerRefs.filter(lower=>lower.kind === "process_observation").map(lower=>
@@ -179,7 +317,8 @@ export class RunExecutionInspectionAdapter implements RunExecutionObserver {
         });
       }
     } else if (value.kind === "descendant_result") {
-      const raw = r.ref("runtime", "run", value.raw.runId, value.raw.runId);
+      const child=value.raw?.runId??value.projected.correlation.child.run.id;
+      const raw = r.ref("runtime", "run", child, child);
       const result = ref("agent-runtime", "contribution", value.projected.ref.id, value.projected.ref.revision);
       if(value.narrative) {
         const source=value.narrative.source;
@@ -196,13 +335,13 @@ export class RunExecutionInspectionAdapter implements RunExecutionObserver {
         contents: content("Descendant relation", relation, "recorded")});
       const id = `${value.runId}:descendant-result:${value.projected.ref.id}`;
       r.offer({ id, subject: result, occurredAt: value.occurredAt,
-        payload: { kind: "transfer", stage: "transformed", producerId: value.raw.runId, consumerId: value.runId, operation: "delegation_result_projection" },
+        payload: { kind: "transfer", stage: "transformed", producerId: child, consumerId: value.runId, operation: "delegation_result_projection" },
         links: [inspectionLink("transforms", raw, result, {
           operation: "delegation_result_projection",
-          sourceLocation: { contentId: inspectionContentId(id), partId: null, jsonPointer: "", stage: "raw_result" },
-          targetLocation: { contentId: inspectionContentId(id, 1), partId: null, jsonPointer: "", stage: "delegation_result" },
+          sourceLocation: value.raw?{ contentId: inspectionContentId(id), partId: null, jsonPointer: "", stage: "raw_result" }:null,
+          targetLocation: { contentId: inspectionContentId(id, value.raw?1:0), partId: null, jsonPointer: "", stage: "delegation_result" },
         }), inspectionLink("produces", ref("runtime", "action", value.parentRunActionId), result)],
-        contents: [...content("Child RunResult", value.raw, "raw_result"), ...content("Delegation Result", value.projected, "delegation_result")],
+        contents: [...(value.raw?content("Child RunResult", value.raw, "raw_result"):[]), ...content("Delegation Result", value.projected, "delegation_result")],
       });
     } else if (value.kind === "tool_exposure") {
       const name = (tool: typeof value.selected[number]) => `${tool.tool.namespace}.${tool.tool.name}`;

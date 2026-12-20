@@ -3,7 +3,7 @@ import type { InspectionSource, InspectionDatasetManifest } from "../sources/ind
 import type { ExecutionFlowDefinition, ExecutionFlowSubjectRef } from "@agent-anything/observability/execution-flow";
 
 export interface InspectionSelection { readonly sourceId: string; readonly datasetId: string; readonly watermark: number }
-export type InspectionViewQuery = "list_definitions" | "list_runs" | "list_records" | "get_hierarchy" | "get_lifecycle" | "get_data_flow" | "get_dependencies" | "get_scheduling" | "get_model_request" | "list_native_interactions" | "get_native_interaction" | "get_conversation_delivery" | "get_context_evidence" | "get_execution" | "get_timeline" | "get_telemetry";
+export type InspectionViewQuery = "list_definitions" | "list_runs" | "list_records" | "get_hierarchy" | "get_lifecycle" | "get_data_flow" | "get_dependencies" | "get_scheduling" | "get_model_request" | "list_native_interactions" | "get_native_interaction" | "get_conversation_delivery" | "get_context_evidence" | "get_attempt_projection" | "get_execution" | "get_timeline" | "get_telemetry";
 export type InspectionQuery =
   | import("./InspectionMetricQuery.js").InspectionMetricQuery
   | { readonly kind: "list_sources" }
@@ -66,6 +66,7 @@ export interface InspectionTimelineInterval { readonly id: string; readonly subj
   readonly markers:readonly {readonly label:string;readonly occurredAt:string;readonly recordId:string}[];
 }
 export interface InspectionReadResult {
+  readonly attemptProjection?:import("../storage/InspectionAttemptProjection.js").AttemptProjectionPage;
   readonly readWork?: {readonly bodyReads:number; readonly loadedBodyBytes:number; readonly returnedBodyBytes:number};
   readonly measurement?:import("./InspectionMetricQuery.js").InspectionMetricRead;
   readonly process?: import("./InspectionProcessQuery.js").InspectionProcessRead;

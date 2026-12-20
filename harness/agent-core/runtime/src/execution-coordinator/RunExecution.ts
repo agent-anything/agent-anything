@@ -1,4 +1,7 @@
 import type { AgentDefinition } from "@agent-anything/agent-core/agent";
+import {readDisclosedReport} from "../delegation/DelegationReportDisclosure.js";
+import {childEffectUnknown} from "../delegation/DelegationResultConstruction.js";
+import {snapshotInteractionSubjectRef as retainHistoryGrant} from "@agent-anything/interaction/protocol";
 import { modelCallsShareDecisionBasis } from "@agent-anything/model-interaction";
 import type {TaskModelCallCorrelation} from "../decision/TaskDecisionActivity.js";
 import {AUXILIARY_USAGE_KEY, controllerAuxiliaryUsage, snapshotControllerAuxiliaryUsage} from "../model-access/AuxiliaryModelUsage.js";
@@ -85,7 +88,8 @@ import { createCanonicalSha256Digest } from "@agent-anything/canonical-action/su
 import { readOperationLimitFailureDetail } from "@agent-anything/operation-catalog/result";
 import { createActionPermissionAssessmentPort } from "@agent-anything/permission/authority";
 import {
-  APPROVAL_INTERACTION_PROTOCOL,
+  createSingleAnswerApprovalProtocol,
+  type ApprovalInteractionHandlers,
   createApprovalInteractionPresentation,
   createApprovalInteractionProtocol,
   createApprovalRequest,
@@ -289,7 +293,7 @@ import {retainRunCheckpointValue, snapshotRunCommit} from "./RunCommitSnapshot.j
 import { retainRunConfiguration } from "./RunConfigurationCheckpoint.js";
 import { projectRunTreeTerminal, RunTreeExecution } from "./RunTreeExecution.js";
 import { retainControllerOperation, retainDecisionCallProgress, restoreControllerOperation, validateDecisionCheckpoint } from "./RunDecisionCheckpoint.js";
-import { RunRecoveryError } from "./RunRecovery.js";
+import { retainedRunResult,RunRecoveryError } from "./RunRecovery.js";
 import { ActionRecordCommitError, ActionRecoveryError, type ActionExecutionRequest } from "@agent-anything/action-execution/enforcement";
 import { CompositeCommitError, CompositeRecoveryError } from "@agent-anything/operation-composition/execution";
 
@@ -493,7 +497,7 @@ interface RuntimeContinuationRecord {
   readonly projection: DescendantContinuationTargetProjection;
   readonly sourceRequest: DelegationRequest;
   readonly sourceResult: DelegationResult;
-  readonly modelInteractionSeed: import("../decision/TaskInteractionSeed.js").TaskInteractionSeed;
+  readonly modelInteractionSeed: import("./RunCommitPort.js").RetainedDescendantContinuation["modelInteractionSeed"];
   status: "available" | "starting" | "consumed";
 }
 
@@ -551,6 +555,7 @@ export class RunExecution<TOutput> {
   private readonly startedAtMs: number;
   private readonly writer: RunStateWriter<TOutput>;
   private readonly interactions: RunInteractionCoordinator;
+  private readonly approvalProtocolRef: import("@agent-anything/interaction/protocol").InteractionProtocolRef<"approval">;
   private readonly eventStream: RuntimeEventStream;
   private readonly traceAssembler: RunTraceAssembler | null;
   private readonly interruptionCoordinator: RunInterruptionCoordinator;
@@ -732,16 +737,37 @@ export class RunExecution<TOutput> {
       }),
     });
 
-    const approvalProtocol = createApprovalInteractionProtocol({
+    const approvalHandlers: ApprovalInteractionHandlers = {
       validateDecision: (subject, submission, request) =>
         this.validateApprovalDecision(subject, submission, request.id),
-      applyDecision: async (subject, resolution, request) =>
-        (await this.applyApprovalDecision(subject, resolution, request.id)),
-    }) as unknown as CapturedInteractionProtocol;
+      applyDecision: async (subject, resolution, request, application) => {
+        const outcome=await this.applyApprovalDecision(subject,resolution,request.id);
+        if(outcome.kind==="applied"&&resolution.decision.kind==="accept"){
+          const authority=resolution.decision.actionAuthority;
+          publishRunExecutionObservation(this.dependencies.executionObserver,{kind:"action_approval_applied",runId:this.runId,
+            occurredAt:this.now(),request,actionId:authority.actionId,coverageId:authority.id,application});
+        }
+        return outcome;
+      },
+    };
+    const reviewer = this.config.permissions.reviewer;
+    const approvalProtocol = reviewer?.kind === "user" && reviewer.receiptBinding
+      ? createSingleAnswerApprovalProtocol(approvalHandlers, reviewer.receiptBinding.clockId)
+      : createApprovalInteractionProtocol(approvalHandlers);
+    this.approvalProtocolRef = approvalProtocol.ref;
     const interactionDependencies: ConstructorParameters<typeof RunInteractionCoordinator>[0] = {
       runId,
       registry: dependencies.interactions,
-      localProtocols: Object.freeze([approvalProtocol]),
+      answerDeliveryOwner:dependencies.answerDeliveryOwner,
+      onAnswerDelivered:delivery=>publishRunExecutionObservation(dependencies.executionObserver,
+        {kind:"answer_first_delivery",runId,occurredAt:this.now(),delivery}),
+      ...(dependencies.originalReviewOwner?{originalReviewOwner:dependencies.originalReviewOwner}:{}),
+      onConditionLinked:(request,origin,stage)=>publishRunExecutionObservation(dependencies.executionObserver,
+        {kind:"interaction_condition",runId,occurredAt:this.now(),request,origin,stage}),
+      onReviewCommitted:(review,origin)=>publishRunExecutionObservation(dependencies.executionObserver,
+        {kind:"interaction_review",runId,occurredAt:this.now(),review,origin}),
+      localProtocols: Object.freeze([approvalProtocol as unknown as CapturedInteractionProtocol]),
+      ...(dependencies.interactionScheduling?{schedulingFor:dependencies.interactionScheduling}:{}),
       now: dependencies.now,
       createId: (kind, sequence) => dependencies.createId({ kind, runId, sequence }),
       onOpened: async (pending, parentRunAction) => (await this.openPendingInteraction(pending, parentRunAction)),
@@ -779,7 +805,11 @@ export class RunExecution<TOutput> {
         if (entry.result) this.settledDelegations.set(entry.result.ref.id, {result: entry.result});
       }
       for (const entry of control.descendantContinuations) {
-        const seed = snapshotTaskInteractionSeed(entry.modelInteractionSeed);
+        const original=entry.modelInteractionSeed,scoped=entry.sourceRequest.task.metadata.reportPublisher!==undefined;
+        if(scoped!==("location" in original))throw new RunRecoveryError(runId,"conversation_seed_scope_mismatch",entry.correlation.ref.id);
+        const seed="location" in original?original:snapshotTaskInteractionSeed(original);
+        if("location" in seed&&(seed.location!=="original_child"||!seed.sourceRevision||!seed.digest))
+          throw new RunRecoveryError(runId,"conversation_seed_source_mismatch",entry.correlation.ref.id);
         if (seed.sourceRunId !== entry.correlation.sourceChild.id || seed.sourceRunId !== entry.sourceResult.correlation.child.run.id) {
           throw new RunRecoveryError(runId, "conversation_seed_source_mismatch", entry.correlation.ref.id);
         }
@@ -868,6 +898,14 @@ export class RunExecution<TOutput> {
   }
 
   private get runTree(): RunTreeExecution { return this.treeCommits?.tree ?? this.initialRunTree; }
+  get activeRecipientId(){return this.writer.getSnapshot().activeAgent.id;}
+  readonly reportPurposes:NonNullable<RunHandle["reportPurposes"]>={
+    close:async childRunId=>{
+      const original=this.treeCommits?.getSnapshot()?.members.find(m=>m.head.state.run.id===childRunId)?.admission.reportReception;
+      if(!original||original.parent!==this.runId)throw new TypeError("report_close_original_edge_missing");
+      await this.treeCommits!.transaction(({tree})=>{tree.closeReportPurpose(this.runId,original);return {runs:[],value:null};});
+    },
+  };
 
   prepareAdmission(tree: RunTreeExecution): RunCommit {
     if (this.persistenceStarted) throw new TypeError("Run admission is already committed.");
@@ -900,11 +938,112 @@ export class RunExecution<TOutput> {
   }
 
   private async changeTree<T>(change: (tree: RunTreeExecution) => T): Promise<T> {
-    if (!this.treeCommits) return change(this.runTree);
-    return this.treeCommits.transaction(({tree}) => ({runs: [], value: change(tree)}));
+    const apply=(tree:RunTreeExecution)=>{
+      const offset=tree.workRecordCount,value=change(tree);
+      return {value,offset,entries:tree.workRecordCount===offset?[]:tree.workRecordsAfter(offset)};
+    };
+    const accepted=this.treeCommits?await this.treeCommits.transaction(({tree})=>({runs:[],value:apply(tree)})):apply(this.runTree);
+    accepted.entries.forEach((entry,i)=>publishRunExecutionObservation(this.dependencies.executionObserver,{
+      kind:"work_arrangement",runId:this.runId,occurredAt:this.now(),sequence:accepted.offset+i+1,entry}));
+    return accepted.value;
   }
 
+  private async transferEntrustedSendRight(claim:import("./WorkArrangementPort.js").WorkDispatchClaim):Promise<"withheld"|"eligible">{
+    const outcome=await this.changeTree(tree=>tree.settleWorkSendRight(this.runId,claim,null));
+    if(outcome.receipt.kind==="definitely_unsent")return "withheld";
+    if(!outcome.fresh||outcome.receipt.kind!=="transferred")
+      throw new RunRecoveryError(this.runId,"previous_work_send_handoff_requires_reconciliation",claim.attempt.id);
+    return "eligible";
+  }
+
+  readonly workDependencies:NonNullable<RunHandle["workDependencies"]>={
+    observe:raw=>{
+      const observation=structuredClone(raw);
+      return this.changeTree(tree=>tree.observeWorkCondition(this.runId,observation,
+        ()=>this.dependencies.readConditionFinding?.(this.runId,structuredClone(observation))??null));
+    },
+    readCondition:async c=>this.runTree.readWorkCondition(this.runId,c),
+    register:raw=>{
+      const use=structuredClone(raw);
+      return this.changeTree(tree=>tree.registerWorkDependency(this.runId,use,
+        ()=>this.dependencies.readWorkDependencyBasis?.(structuredClone(use))??null));
+    },
+    read:async (query,page)=>this.runTree.readWorkDependencies(this.runId,query,page),
+  };
+  readonly answerDeliveries:NonNullable<RunHandle["answerDeliveries"]>={
+    read:request=>this.interactions.readAnswerDelivery(request),
+    reconcile:request=>this.interactions.reconcileAnswerDelivery(request),
+  };
+  readonly interactionReviews:NonNullable<RunHandle["interactionReviews"]>={
+    accept:input=>this.interactions.acceptReview(input),
+    publish:request=>this.interactions.publishReview(request),
+    read:async request=>this.interactions.readReview(request),
+    reconcile:request=>this.interactions.reconcileReview(request),
+  };
+  readonly workChanges: NonNullable<RunHandle["workChanges"]> = {
+    observeOriginalAttempt:async raw=>{
+      const input=structuredClone(raw);
+      const start=await this.changeTree(tree=>tree.beginWorkObservation(this.runId,input));
+      if(!start.fresh)return start.receipt;
+      const read=this.dependencies.operations.actionRecovery;
+      let finding:import("./WorkArrangementPort.js").WorkAttemptFinding;
+      if(!read)finding={source:"no_observation",status:"unknown",code:"action_observation_owner_unavailable",evidenceRefs:[]};
+      else {
+        const {attempt,subject}=input.claim;
+        const records=await read.records.readAction({runId:start.executorRunId,action:attempt.action});
+        const entries=records.attempts.filter(e=>e.intent.request.attempt.id===attempt.id);
+        if(!entries.length)finding={source:"no_observation",status:"unknown",code:"original_dispatch_unconfirmed",evidenceRefs:[]};
+        else {
+          const entry=entries[0]!,dispatch=entry.intent.request;
+          const origins=records.preparations.filter(v=>v.recordId===entry.intent.preparationRecordId);
+          const prep=origins[0]?.value;
+          if(entries.length!==1||origins.length!==1||!prep||prep.runId!==start.executorRunId||
+             dispatch.attempt.runId!==prep.runId||dispatch.attempt.ordinal!==attempt.ordinal||
+             !sameRunCommitValue(dispatch.attempt.action,attempt.action)||!sameRunCommitValue(prep.prepared.subject.ref,subject)||
+             !sameRunCommitValue(prep.prepared.invocation,dispatch.invocation)||
+             dispatch.actionRegistrationFingerprint!==prep.registration.registrationFingerprint||
+             dispatch.attempt.actionRegistrationFingerprint!==dispatch.actionRegistrationFingerprint)
+            throw new TypeError("work_observation_original_binding_changed");
+          const observation=await read.attempts?.reconcile({intent:entry.intent,preparation:prep});
+          if(!observation)finding={source:"no_observation",status:"unknown",code:"original_attempt_observer_unavailable",evidenceRefs:[]};
+          else{
+            if(observation.status!=="unknown"&&!sameRunCommitValue(
+              observation.status==="settled"?observation.result.attempt:observation.attempt,dispatch.attempt))
+              throw new TypeError("work_observation_wrong_attempt");
+            finding={source:"original_observer",status:observation.status,code:observation.status==="settled"?null:observation.code,
+              evidenceRefs:observation.evidenceRefs};
+          }
+        }
+      }
+      return this.changeTree(tree=>tree.finishWorkObservation(this.runId,input,finding));
+    },
+    reclaimOriginalSendRight: raw=>{
+      const input=structuredClone(raw);
+      return this.changeTree(tree=>tree.settleWorkSendRight(this.runId,input.claim,input.withdrawal).receipt);
+    },
+    requestWithdrawal: input=>{
+      const request=structuredClone(input);
+      return this.changeTree(tree=>tree.requestWorkWithdrawal(this.runId,request));
+    },
+    readWithdrawal:async ref=>this.runTree.readWorkWithdrawal(this.runId,ref),
+    propose: input=>{
+      const proposal=structuredClone(input);
+      return this.changeTree(tree=>tree.proposeWorkChange(this.runId,proposal,
+        ()=>this.dependencies.assessWorkReplacement?.(this.runId,structuredClone(proposal))??null));
+    },
+    readChange: async ref=>this.runTree.readWorkChange(this.runId,ref),
+    readClaim: async claim=>this.runTree.readWorkClaim(this.runId,claim),
+  };
+
   async submitInteraction(input: InteractionSubmissionInput): Promise<InteractionSubmissionOutcome> {
+    if(input.origin){
+      if(input.origin.ownerRunId===this.runId)return this.interactions.submit(input);
+      const branch=this.runTree.directBranchTo(this.runId,input.origin.ownerRunId);
+      const child=branch && this.childHandles.get(branch.relationId);
+      if(!child || child.childRunId!==branch.childRunId)
+        return {status:"rejected",code:"interaction_not_pending",receipt:null};
+      return child.handle.submitInteraction(input);
+    }
     const local = await this.interactions.submit(input);
     if (local.status !== "rejected" || local.code !== "interaction_not_pending") {
       return local;
@@ -2112,6 +2251,11 @@ export class RunExecution<TOutput> {
             owner: "operation-catalog", kind: "operation_result", id: observation.payload.result.ref.id,
             revision: observation.payload.result.binding.operation.revision,
           })] : []),
+          ...((observation.payload.kind === "descendant_run" || observation.payload.kind === "descendant_result_transfer") &&
+            observation.payload.result?.publication?.format === "authorized_parts_v2" ? [Object.freeze({
+              owner: "agent-runtime", kind: "published_report", id: observation.payload.result.ref.id,
+              revision: observation.payload.result.ref.revision, runId: observation.payload.result.publication.audience.child,
+            })] : []),
         ]);
     const result = snapshotModelToolResult({
       modelCallRef: call.modelCallRef,
@@ -3163,6 +3307,11 @@ export class RunExecution<TOutput> {
       switch (candidate.kind) {
         case "state_transition":
           if (candidate.transition === "plan_update") await this.applyPlanCandidate(action, candidate.input);
+          else if(candidate.transition==="work_change"){
+            const disposition=await this.workChanges.propose(candidate.input);
+            const source=disposition.kind==="pending_decision"?disposition.custody:disposition.decision;
+            await this.commitObservation(action,{kind:"work_change",disposition},[source],"execution-coordination");
+          }
           else if (await this.applyHandoffCandidate(action, candidate.input, basis)) dispatchStop = "handoff";
           break;
         case "interaction_request":
@@ -4042,6 +4191,16 @@ export class RunExecution<TOutput> {
       deadlineAt: this.writer.getSnapshot().deadlineAt,
       maxAttempts: this.config.retry.action.maxAttempts,
       isProgressionBasisCurrent: () => this.steeringEpoch === dispatchSteeringEpoch,
+      claimWorkDispatch: async (subject,attempt,fingerprint,preparation)=>{
+        const origin=this.runTree.workOrigin(this.runId,subject.action.id);
+        if(!origin)return "eligible";
+        if(origin.condition.revision!==fingerprint)return "withheld";
+        const custody=this.dependencies.delegatedDispatchCustody;
+        const claim={work:origin.work,subject,attempt,...(custody?{custody}:{})};
+        const decision=await this.changeTree(tree=>tree.claimWork(this.runId,claim,preparation));
+        if(decision.kind==="withheld"||!custody)return decision.kind;
+        return this.transferEntrustedSendRight(claim);
+      },
       authority: Object.freeze({
         captureBasis: () => this.runTree.captureAuthorityBasis(this.runId),
         isBasisCurrent: (basis) => this.runTree.isAuthorityBasisCurrent(
@@ -4641,6 +4800,7 @@ export class RunExecution<TOutput> {
     const targetAgent = call.binding.agent;
     let continuationRecord: RuntimeContinuationRecord | null = null;
     let continuationModelInteractionSeed: import("../decision/TaskInteractionSeed.js").TaskInteractionSeed | null = null;
+    let historyGrant:import("@agent-anything/interaction/protocol").InteractionSubjectRef|null=null;
     let prepared: Awaited<ReturnType<typeof composition.preparation.prepare>>;
     try {
       if (call.binding.kind === "descendant_message") {
@@ -4664,7 +4824,14 @@ export class RunExecution<TOutput> {
         }
         candidate.status = "starting";
         continuationRecord = candidate;
-        continuationModelInteractionSeed = candidate.modelInteractionSeed;
+        if("location" in candidate.modelInteractionSeed){
+          const owner=this.dependencies.childHistoryOwner;
+          const permitted=await owner?.readGrant({locator:{...candidate.modelInteractionSeed},continuation:structuredClone(candidate.correlation),
+            parentRunId:this.runId,actionId:action.ref.id,callId:call.toolCallId});
+          if(!permitted)throw new TypeError("continuation_original_history_not_authorized");
+          historyGrant=retainHistoryGrant(permitted);
+        }
+        continuationModelInteractionSeed = this.originalContinuationSeed(candidate);
         prepared = await composition.continuation.prepare({
           toolCall: call,
           parentRunId: this.runId,
@@ -4695,7 +4862,12 @@ export class RunExecution<TOutput> {
       }
       prepared = Object.freeze({
         agent: prepared.agent,
-        preparation: snapshotDelegationPreparation(prepared.preparation),
+        preparation: snapshotDelegationPreparation(this.dependencies.reportPublisher?
+          {...prepared.preparation,task:{...prepared.preparation.task,metadata:{...prepared.preparation.task.metadata,
+            reportPublisher:{...this.dependencies.reportPublisher.binding},reportDisclosureRule:"authorized_parts_v2",
+            reportReceptionAuthority:{kind:"accept_requested_result",parent:this.runId,action:action.ref.id,
+              recipient:this.activeRecipientId,purpose:"task",generation:1,expectation:prepared.preparation.expectedResult.revision},
+            ...(historyGrant?{historyGrant:{...historyGrant}}:{})}}}:prepared.preparation),
         contextMaterials: Object.freeze(
           prepared.contextMaterials.map(snapshotDelegationContextMaterial),
         ),
@@ -5087,7 +5259,8 @@ export class RunExecution<TOutput> {
       request: managed.request.ref,
       childRun: managed.relation.child,
       childRunRevision: snapshot.runRevision,
-      suspension,
+      suspension:managed.request.task.metadata.reportPublisher===undefined?suspension:
+        {...suspension,reason:"Child work is suspended."},
       admittedControls: Object.freeze(["steer", "resume", "cancel"]),
       observedAt: this.now(),
     });
@@ -5151,11 +5324,18 @@ export class RunExecution<TOutput> {
       flow.advance("account");
       resourceSettlement = await managed.resourceSettlement;
       flow.advance("project");
-      const narrative = retained?.result ? null : await managed.composition.narrativeProjection.project({
+      const bound=managed.request.task.metadata.reportPublisher;
+      const publisher=this.dependencies.reportPublisher;
+      if(bound!==undefined&&(!publisher||!sameRunCommitValue(bound,publisher.binding)))
+        throw new TypeError("original_report_publisher_unavailable");
+      const selection=!retained?.result&&bound!==undefined?await readDisclosedReport(publisher!,managed.request,result,this.dependencies.selectReportPublication):null;
+      const narrative = retained?.result ? null : selection?selection.narrative:await managed.composition.narrativeProjection.project({
         request: managed.request,
         childResult: result,
       });
       delegationResult = retained?.result ?? constructDelegationResult({
+        ...(selection?.publication?{publication:selection.publication}:{}),
+        ...(selection?.sourceOnly?{sourceOnly:selection.sourceOnly}:{}),
         resultId: this.id("delegation_result"),
         request: managed.request,
         correlation: Object.freeze({
@@ -5203,7 +5383,7 @@ export class RunExecution<TOutput> {
     }
     managed.transferState = "settled";
     publishRunExecutionObservation(this.dependencies.executionObserver, { kind: "descendant_result", runId: this.runId, occurredAt: delegationResult.createdAt,
-      parentRunActionId: managed.action.ref.id, raw: result, projected: delegationResult,narrative:retainedNarrative });
+      parentRunActionId: managed.action.ref.id, raw: managed.request.task.metadata.reportPublisher!==undefined?null:result, projected: delegationResult,narrative:retainedNarrative });
     this.emitDescendantSettled(managed, delegationResult, dispatch);
     const outcome: DescendantExecutionOutcome = Object.freeze({
       status: "settled" as const,
@@ -5374,6 +5554,28 @@ export class RunExecution<TOutput> {
     });
   }
 
+  private originalContinuationSeed(candidate:RuntimeContinuationRecord){
+    const source=candidate.modelInteractionSeed;
+    if(!("location" in source))return source;
+    const member=this.treeCommits?.getSnapshot()?.members.find(m=>m.head.state.run.id===source.sourceRunId);
+    const origin=member?.admission.delegationRequest,original=member&&retainedRunResult(member.head.state);
+    if(!member||!origin||!original||!sameRunCommitValue(origin.ref,candidate.sourceRequest.ref)||
+      !sameRunCommitValue(original.settlement.cause,candidate.sourceResult.terminal.cause)||
+      origin.origin.parent.run.id!==this.runId||!sameAgentRef(origin.childAgent,candidate.correlation.agent))
+      throw new RunRecoveryError(this.runId,"continuation_original_child_unavailable",candidate.correlation.ref.id);
+    const seed=this.closedChildHistory(original,member.admission.modelInteractionSeed);
+    if(!seed||seed.sourceRunId!==source.sourceRunId||seed.sourceRevision!==source.sourceRevision||seed.digest!==source.digest)
+      throw new RunRecoveryError(this.runId,"continuation_original_history_mismatch",candidate.correlation.ref.id);
+    return seed;
+  }
+  private closedChildHistory(childResult:RunResult,seed:import("../decision/TaskInteractionSeed.js").TaskInteractionSeed|null){
+    const interaction=projectTaskInteraction({kind:this.dependencies.taskDecisions.historyKind,runId:childResult.runId,
+      runRevision:childResult.items.at(-1)?.ref.sequence??0,items:childResult.items,seed});
+    if(interaction.unsettledCalls.length||(interaction.kind==="native_evidence"?interaction.entries.length:interaction.messages.length)===0)return null;
+    return interaction.kind==="native_evidence"?createNativeTaskHistorySeed(childResult.runId,interaction):createModelConversationSeed(childResult.runId,interaction.revision,
+      !interaction.opening&&interaction.seed?[...importModelConversationSeed(interaction.seed,childResult.runId),
+        ...(interaction.historyPresentations??[])]:selectConversationPresentations(interaction));
+  }
   private retainDescendantContinuation(
     request: DelegationRequest,
     result: DelegationResult,
@@ -5382,23 +5584,17 @@ export class RunExecution<TOutput> {
   ): DescendantContinuationCorrelation | null {
     if (
       result.terminal.status === "cancelled" ||
-      result.effects.status === "unknown"
+        (request.task.metadata.reportPublisher!==undefined?childEffectUnknown(childResult):result.effects.status === "unknown")
     ) {
       return null;
     }
-    let interaction: TaskDecisionInputSources["interaction"];
+      let seed:import("../decision/TaskInteractionSeed.js").TaskInteractionSeed|null;
     try {
-      interaction = projectTaskInteraction({
-        kind:this.dependencies.taskDecisions.historyKind,
-        runId: childResult.runId,
-        runRevision: childResult.items.at(-1)?.ref.sequence ?? 0,
-        items: childResult.items,
-        seed: childModelInteractionSeed,
-      });
+        seed=this.closedChildHistory(childResult,childModelInteractionSeed);
     } catch {
       return null;
     }
-    if (interaction.unsettledCalls.length > 0 || (interaction.kind==="native_evidence"?interaction.entries.length:interaction.messages.length) === 0) {
+      if (!seed||(request.task.metadata.reportPublisher!==undefined&&(!this.treeCommits||!this.dependencies.childHistoryOwner))) {
       return null;
     }
     const material = Object.freeze({
@@ -5434,10 +5630,7 @@ export class RunExecution<TOutput> {
       }),
       sourceRequest: request,
       sourceResult: result,
-      modelInteractionSeed: interaction.kind==="native_evidence"?createNativeTaskHistorySeed(childResult.runId,interaction):createModelConversationSeed(childResult.runId, interaction.revision,
-        !interaction.opening && interaction.seed ? [...importModelConversationSeed(interaction.seed, childResult.runId),
-          ...(interaction.historyPresentations ?? [])]
-          : selectConversationPresentations(interaction)),
+      modelInteractionSeed:request.task.metadata.reportPublisher!==undefined?{location:"original_child",sourceRunId:seed.sourceRunId,sourceRevision:seed.sourceRevision,digest:seed.digest}:seed,
       status: "available",
     };
     this.continuationRecords.set(correlation.ref.id, record);
@@ -6235,7 +6428,26 @@ export class RunExecution<TOutput> {
           permissions: this.config.permissions,
         });
         const authorityBasis = this.runTree.captureAuthorityBasis(this.runId);
-        const admission = retained ? {status: "accepted" as const} : await this.changeTree(tree => tree.admitApproval({
+        const entrusted=this.runTree.workOrigin(this.runId,input.action.id);
+        // The original interaction is received by this Run, even when its action serves a Parent-owned revision.
+        const origin=reviewer.kind==="user" && reviewer.receiptBinding ? {
+          work:retained?.origin?.work??(entrusted?.work.run.id===this.runId?entrusted.work:{run:{id:this.runId},id:requestId+":work",revision:"1"}),
+          condition:{owner:"permission",id:input.action.id,revision:actionFingerprint},
+        }:undefined;
+        if(entrusted && (entrusted.condition.owner!=="permission" || entrusted.condition.id!==input.action.id ||
+          entrusted.condition.revision!==actionFingerprint))throw new RunRecoveryError(this.runId,"approval_preparation_mismatch",input.action.id);
+        if(retained && origin && (!entrusted || !retained.origin))
+          throw new RunRecoveryError(this.runId,"approval_preparation_mismatch",input.action.id);
+        const admission = retained ? {status: "accepted" as const} : await this.changeTree(tree => {
+          const execution=this.lineage.kind==="descendant"?{executorRunId:this.runId,relationId:this.lineage.relation.id,
+            parentRunActionId:this.lineage.parentRunAction.id}:null;
+          const current=tree.workOrigin(this.runId,input.action.id);
+          const assigned=origin && !current && execution && this.lineage.kind==="descendant"?
+            this.dependencies.readDelegatedActionWork?.({execution:{...execution},ownerRunId:this.lineage.parent.id,
+              actionId:input.action.id,condition:{...origin.condition}}):null;
+          if(assigned && (this.lineage.kind!=="descendant" || assigned.run.id!==this.lineage.parent.id))
+            throw new TypeError("work_execution_assignment_mismatch");
+          const admitted=tree.admitApproval({
           requestId,
           runId: this.runId,
           actionId: input.action.id,
@@ -6243,7 +6455,13 @@ export class RunExecution<TOutput> {
           workspaceId: this.config.workspace?.primary.id ?? null,
           environmentId: this.config.permissions.permissionProfile.environmentId,
           operationFingerprint,
-        }));
+          });
+          if(admitted.status==="accepted" && origin && !current){
+            if(assigned && execution)tree.entrustActionWork({...origin,work:assigned},input.action.id,execution);
+            else tree.entrustActionWork(origin,input.action.id);
+          }
+          return admitted;
+        });
         if (admission.status === "limit_exceeded") {
           return Object.freeze({
             status: "limit_exceeded" as const,
@@ -6273,12 +6491,16 @@ export class RunExecution<TOutput> {
         };
         try {
         const pendingVersion = 1;
-        const createdAt = this.now();
+        const receiptClock=reviewer.kind==="user"&&reviewer.receiptBinding?this.dependencies.approvalReceiptClock:undefined;
+        if(receiptClock && reviewer.kind==="user" && receiptClock.id!==reviewer.receiptBinding?.clockId)
+          throw new TypeError("approval_receipt_clock_mismatch");
+        const createdAt = retained?.request.createdAt ?? receiptClock?.now() ?? this.now();
         const opened = retained ? {status: "opened" as const, pending: retained.execution.pending,
           envelope: {presentation: retained.request.presentation},
           completion: this.interactions.completion(retained.request.ref)!} : await this.interactions.open({
+          ...(origin?{origin}:{}),
           requestId,
-          protocol: APPROVAL_INTERACTION_PROTOCOL,
+          protocol: this.approvalProtocolRef,
           executionFlow: input.parentRunAction === null ? undefined : this.actionFlows.get(input.parentRunAction.id)?.callContext,
           subject: Object.freeze({
             requirement: input.assessment.requirement,
@@ -8295,6 +8517,8 @@ function projectObservationSettlement(observation: RunObservation, presenter?: T
 } {
   const payload = observation.payload;
   switch (payload.kind) {
+    case "work_change":
+      return modelSettlement("succeeded",{kind:payload.kind,disposition:payload.disposition});
     case "plan_update":
       return modelSettlement(
         payload.result.status === "rejected" ? "invalid" : "succeeded",

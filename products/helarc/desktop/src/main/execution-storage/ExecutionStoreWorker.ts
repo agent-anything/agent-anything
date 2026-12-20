@@ -61,6 +61,7 @@ try {
       const endDispatch = beginExecutionTiming(timingSink, "storage.worker.dispatch", timingContext);
       try {
       switch (request.command.kind) {
+        case "acquire_dispatch": send({kind:"result",id:request.id,value:database.acquireSharedDispatch(request.generation,request.command.proposal)});break;
         case "accept_shared": send({kind:"result",id:request.id,value:database.acceptShared(request.generation,request.command.proposal)});break;
         case "protocol_journal":send({kind:"result",id:request.id,value:database.protocolJournalCommand(request.generation,request.command.command)});break;
         case "material_delivery":send({kind:"result",id:request.id,value:database.materialDeliveryQuery(request.generation,request.command.query)});break;
@@ -92,6 +93,14 @@ try {
         case "admit_product_run": database.admitProductRun(request.generation, request.command.admission); send({kind: "result", id: request.id, value: null}); break;
         case "resolve_admission": send({kind:"result",id:request.id,value:database.resolveAdmission(request.command.rootRunId,request.command.intentId)}); break;
         case "read_run_control": send({kind:"result",id:request.id,value:database.readRunControl(request.command.runId)}); break;
+        case "discover_replies": send({kind:"result",id:request.id,value:{replyCandidates:database.discoverOriginalReplies(request.command.scope,request.command.after,request.command.limit)}});break;
+        case "report_source": send({kind:"result",id:request.id,value:{reportSource:database.reportSource(request.generation,request.command.child,request.command.decision)}});break;
+        case "select_report_parts": send({kind:"result",id:request.id,value:{reportSelection:database.selectReportPublication(request.generation,request.command.publication)}});break;
+        case "issue_report_purpose": send({kind:"result",id:request.id,value:{reportReceipt:database.issueReportPurpose(request.generation,request.command.h)}});break;
+        case "ack_report_purpose": database.ackReportPurpose(request.generation,request.command.h,request.command.receipt);send({kind:"result",id:request.id,value:null});break;
+        case "pending_report_purposes": send({kind:"result",id:request.id,value:{pendingReportPurposes:database.pendingReportPurposes(request.generation,request.command.root,request.command.after)}});break;
+        case "read_original_reply": send({kind:"result",id:request.id,value:database.readOriginalReply(request.command.scope,request.command.target)}); break;
+        case "check_reply_scope": send({kind:"result",id:request.id,value:{replyScopePermitted:database.permitsOriginalReply(request.command.scope,request.command.target)}}); break;
         case "read_tree_control": send({kind:"result",id:request.id,value:database.readTreeControl(request.command.rootRunId)}); break;
         case "close_admission": send({kind:"result",id:request.id,value:database.closeAdmission(request.generation,request.command.rootRunId,request.command.intentId)}); break;
         case "read_product_run": send({kind: "result", id: request.id, value: database.readProductRun(request.command.rootRunId)}); break;

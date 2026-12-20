@@ -1,4 +1,4 @@
-import { dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { dialog, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import type { HelarcMainController } from "./HelarcMainController.js";
 import {
   projectHelarcDesktopSnapshot,
@@ -67,7 +67,9 @@ export const HELARC_IPC_CHANNELS = {
   snapshotUpdated: "helarc:snapshot-updated",
   startRun: "helarc:start-run",
   steerRun: "helarc:steer-run",
+  discoverOriginalInteractions:"helarc:discover-original-interactions",
   submitInteraction: "helarc:submit-interaction",
+  readOriginalReply: "helarc:read-original-reply",
 } as const;
 
 export interface RegisterHelarcIpcInput {
@@ -86,6 +88,7 @@ export interface RegisterHelarcIpcInput {
 }
 
 export function registerHelarcIpc(input: RegisterHelarcIpcInput): void {
+  const ipcMain=input.window.webContents.ipc;
   input.window.once("closed",()=>{
     for(const channel of Object.values(HELARC_IPC_CHANNELS))ipcMain.removeHandler(channel);
   });
@@ -506,17 +509,32 @@ export function registerHelarcIpc(input: RegisterHelarcIpcInput): void {
 
   ipcMain.handle(
     HELARC_IPC_CHANNELS.submitInteraction,
-    async (_event, command: unknown) => {
-      const receipt = await input.controller.dispatchHostCommand(
-        command,
-        "interaction.submit",
-      );
+    async (event, command: unknown) => {
+      if(!trustedSender(event))throw new Error("interaction_sender_not_available");
+      const receipt = await input.controller.submitOriginalInteraction(command);
       return {
-        receipt: projectHelarcHostCommandReceipt(receipt),
+        receipt,
         snapshot: projectHelarcDesktopSnapshot(input.controller.getSnapshot()),
       };
     },
   );
+
+  ipcMain.handle(HELARC_IPC_CHANNELS.discoverOriginalInteractions,async(event,after:unknown,limit:unknown)=>{
+    if(!trustedSender(event)||after!==null&&(typeof after!=="string"||after.length>128)||
+      typeof limit!=="number"||!Number.isSafeInteger(limit)||limit<1||limit>64)return {items:[],next:null};
+    return input.controller.discoverOriginalInteractions(after,limit);
+  });
+
+  ipcMain.handle(HELARC_IPC_CHANNELS.readOriginalReply,async(event,target)=>{
+    if(!trustedSender(event))return {status:"not_available"};
+    const ingress=input.controller.openInteractionReplyIngress();
+    if(!ingress)return {status:"not_available"};
+    const found=await ingress.readOriginal(target);
+    if(found.status!=="recorded")return {status:found.status};
+    if(found.result.status!=="accepted_for_resolution")return {status:"unconfirmed"};
+    const {receiptId,recordedAt}=found.result.receipt;
+    return {status:"recorded",receiptId,recordedAt};
+  });
 
   ipcMain.handle(HELARC_IPC_CHANNELS.getRunStatus, (_event, query: unknown) => {
     return {

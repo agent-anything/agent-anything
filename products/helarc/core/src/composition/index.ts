@@ -13,6 +13,7 @@ export {createHelarcResponsesStructuredPurposes,createHelarcDeepSeekStructuredPu
 export * from "./HelarcProviderCompatibility.js";
 export type {
   CreateHelarcActionCompositionInput,
+  HelarcDirectActionContribution,
   HelarcActionComposition,
 } from "./HelarcActionComposition.js";
 export {

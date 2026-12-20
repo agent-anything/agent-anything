@@ -17,7 +17,7 @@ import {
   type SessionAuthorizationStore,
 } from "@agent-anything/permission";
 import type { InvocationInterruptionContext } from "@agent-anything/agent-core/control";
-import { isReviewCapablePolicy, type ApprovalReviewerBinding, type AuthorityApplicationLimits, type ResolvedRunPermissionConfig } from "@agent-anything/agent-runtime/run";
+import { isReviewCapablePolicy, snapshotApprovalReviewerBinding, type ApprovalReviewerBinding, type AuthorityApplicationLimits, type ResolvedRunPermissionConfig } from "@agent-anything/agent-runtime/run";
 
 export interface HostPermissionProfileSelection {
   readonly profileId: string;
@@ -63,7 +63,7 @@ export async function resolveHostRunPermissionConfig(
   return Object.freeze({
     permissionProfile,
     approvalPolicy: snapshotApprovalPolicy(input.approvalPolicy),
-    reviewer: snapshotReviewer(input.reviewer),
+    reviewer: snapshotApprovalReviewerBinding(input.reviewer),
     rules: Object.freeze(input.rules.map(snapshotExecPolicyRule)),
     networkRules: Object.freeze(input.networkRules.map(snapshotNetworkPolicyRule)),
     managedConstraints,
@@ -136,34 +136,6 @@ function snapshotApprovalPolicy(
   return typeof policy === "string"
     ? policy
     : deepFreeze(structuredClone(policy));
-}
-
-function snapshotReviewer(
-  reviewer: ApprovalReviewerBinding | null,
-): ApprovalReviewerBinding | null {
-  if (reviewer === null) return null;
-  if (reviewer.kind === "user") {
-    return Object.freeze({
-      bindingId: reviewer.bindingId,
-      kind: "user" as const,
-      descriptor: Object.freeze({
-        ...reviewer.descriptor,
-        kind: "user" as const,
-        metadata: deepFreeze(structuredClone(reviewer.descriptor.metadata)),
-      }),
-    });
-  }
-  return Object.freeze({
-    bindingId: reviewer.bindingId,
-    kind: "auto_review" as const,
-    reviewer: reviewer.reviewer,
-    descriptor: Object.freeze({
-      ...reviewer.descriptor,
-      kind: "auto_review" as const,
-      metadata: deepFreeze(structuredClone(reviewer.descriptor.metadata)),
-    }),
-    reviewTimeoutMs: reviewer.reviewTimeoutMs,
-  });
 }
 
 function deepFreeze<T>(value: T): T {

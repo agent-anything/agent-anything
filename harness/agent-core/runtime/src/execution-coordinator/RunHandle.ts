@@ -91,6 +91,12 @@ export type RunOperationListener<TOutput = unknown> = (
 ) => void;
 
 export interface RunHandle<TOutput = unknown> {
+  readonly reportPurposes?:{close(childRunId:string):Promise<void>};
+  readonly answerDeliveries?:import("./AnswerFirstDeliveryPort.js").AnswerFirstDeliveryPort;
+  readonly retainedWork?:RetainedWorkReader;
+  readonly workDependencies?:import("./WorkDependencyPort.js").WorkDependencyPort;
+  readonly interactionReviews?:import("./InteractionReviewPort.js").InteractionReviewPort;
+  readonly workChanges?: Pick<import("./WorkArrangementPort.js").WorkArrangementPort,"propose"|"readChange"|"readClaim"|"requestWithdrawal"|"readWithdrawal"|"observeOriginalAttempt"|"reclaimOriginalSendRight">;
   readonly runId: string;
   getSnapshot(): RunOperationSnapshot<TOutput>;
   subscribe(listener: RunOperationListener<TOutput>): () => void;
@@ -120,7 +126,47 @@ export interface RunExecutionUpdate<TOutput> {
   readonly result: RunResult<TOutput> | null;
 }
 
+export interface RetainedWorkReader {
+  readonly answerDelivery:import("./AnswerFirstDeliveryPort.js").AnswerFirstDeliveryPort["read"];
+  readonly condition:import("./WorkDependencyPort.js").WorkDependencyPort["readCondition"];
+  readonly dependencies:import("./WorkDependencyPort.js").WorkDependencyPort["read"];
+  readonly review:import("./InteractionReviewPort.js").InteractionReviewPort["read"];
+}
 export class ActiveRunHandle<TOutput> implements RunHandle<TOutput> {
+  private purposes?:NonNullable<RunHandle["reportPurposes"]>;
+  get reportPurposes(){return this.purposes;}
+  bindReportPurposes(port:NonNullable<RunHandle["reportPurposes"]>){
+    if(this.purposes)throw new TypeError("report_purpose_owner_already_bound");
+    this.purposes=Object.freeze(port);
+  }
+  private answers?:import("./AnswerFirstDeliveryPort.js").AnswerFirstDeliveryPort;
+  get answerDeliveries(){return this.answers;}
+  bindAnswerDeliveries(port:NonNullable<RunHandle["answerDeliveries"]>){
+    if(this.answers)throw new TypeError("answer_delivery_owner_already_bound");
+    this.answers=Object.freeze(port);
+  }
+  private retainedReader?:RetainedWorkReader;
+  get retainedWork(){return this.retainedReader;}
+  bindRetainedWork(reader:RetainedWorkReader){
+    if(this.retainedReader)throw new TypeError("retained_work_reader_already_bound");
+    this.retainedReader=Object.freeze(reader);
+  }
+  private reviewPort?:import("./InteractionReviewPort.js").InteractionReviewPort;
+  get interactionReviews(){return this.reviewPort;}
+  bindInteractionReviews(port:import("./InteractionReviewPort.js").InteractionReviewPort){
+    if(this.reviewPort)throw new TypeError("interaction_review_port_already_bound");this.reviewPort=Object.freeze(port);
+  }
+  private dependencyPort?:import("./WorkDependencyPort.js").WorkDependencyPort;
+  get workDependencies(){return this.dependencyPort;}
+  bindWorkDependencies(port:import("./WorkDependencyPort.js").WorkDependencyPort){
+    if(this.dependencyPort)throw new TypeError("work_dependency_port_already_bound");this.dependencyPort=port;
+  }
+  private changes?: NonNullable<RunHandle["workChanges"]>;
+  get workChanges(){return this.changes;}
+  bindWorkChanges(port:NonNullable<RunHandle["workChanges"]>){
+    if(this.changes)throw new TypeError("work_arrangement_owner_already_bound");
+    this.changes=Object.freeze(port);
+  }
   readonly runId: string;
 
   private readonly listeners = new Set<RunOperationListener<TOutput>>();

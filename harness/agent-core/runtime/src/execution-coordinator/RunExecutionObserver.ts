@@ -13,6 +13,16 @@ export type RunExecutionObservation = {
   readonly runId: string;
   readonly occurredAt: string | null;
 } & (
+  | {readonly kind:"answer_first_delivery";readonly delivery:import("./AnswerFirstDeliveryPort.js").AnswerFirstDelivery}
+  | {readonly kind:"interaction_review";readonly review:import("./InteractionReviewPort.js").AcceptedInteractionReview;
+      readonly origin:import("@agent-anything/agent-core/run").WorkConditionUse}
+  | {readonly kind:"interaction_condition";readonly request:import("@agent-anything/interaction/protocol").InteractionRequestRef;
+      readonly origin:import("@agent-anything/agent-core/run").WorkConditionUse;readonly stage:"opened"|"awaiting_owner"}
+  | {readonly kind:"action_approval_applied";readonly request:import("@agent-anything/interaction/protocol").InteractionRequestRef;
+      readonly actionId:string;readonly coverageId:string;readonly application:import("@agent-anything/interaction/records").InteractionApplicationRef}
+  | {readonly kind:"work_arrangement";readonly entry:import("./WorkArrangementLedger.js").WorkArrangementCheckpoint[number];readonly sequence:number}
+  | {readonly kind:"dormant_interaction_receipt";readonly request:import("@agent-anything/interaction/protocol").InteractionRequestRef;
+      readonly receiptId:string; readonly submissionId:string; readonly commitId:string}
   | {readonly kind: "execution_recovery"; readonly recoveryId: string; readonly stage: "requested" | "activated" | "unavailable";
       readonly checkpointId: string | null; readonly revision: number | null; readonly code: string | null}
   | { readonly kind: "scheduling"; readonly call: ModelCallRef; readonly position: number;
@@ -21,7 +31,7 @@ export type RunExecutionObservation = {
   | { readonly kind: "context_committed"; readonly context: ActiveContext }
   | { readonly kind: "context_source"; readonly source: import("@agent-anything/context/contribution").ContextContribution["source"]; readonly value: unknown;
       readonly inputs?: readonly {readonly owner: string; readonly kind: string; readonly id: string; readonly revision: string}[] }
-  | { readonly kind: "descendant_result"; readonly parentRunActionId: string; readonly raw: RunResult; readonly projected: DelegationResult;readonly narrative:import("../delegation/index.js").RetainedDelegationNarrative|null }
+  | { readonly kind: "descendant_result"; readonly parentRunActionId: string; readonly raw: RunResult|null; readonly projected: DelegationResult;readonly narrative:import("../delegation/index.js").RetainedDelegationNarrative|null }
   | { readonly kind: "composite"; readonly parentRunActionId: string; readonly definition: CompositeDefinitionRevision; readonly snapshot: CompositeExecutionSnapshot }
   | { readonly kind: "tool_exposure"; readonly turnId: string; readonly exposure: CurrentTurnToolExposure; readonly proof: ToolExposureProof; readonly selected: readonly ToolRevisionRef[] }
   | { readonly kind: "controller_decision"; readonly turnId: string; readonly basisRevision: number; readonly decision: TaskDecisionProposal }

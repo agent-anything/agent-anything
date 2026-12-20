@@ -5,6 +5,7 @@ import {HELARC_BASELINE_TOOL_CONTRACTS} from "../../tools/HelarcBaselineToolCont
 import {createHelarcControllerControlDefinitions,HELARC_CONTROLLER_CONTROL_GUIDANCE} from "../HelarcControllerControlGuidance.js";
 import {nativeTaskCatalog,HELARC_NATIVE_TASK_INTERPRETER,type HelarcNativeTaskBinding} from "./HelarcNativeTask.js";
 import {interpretHelarcResponses,interpretHelarcDeepSeek,interpretHelarcOllama} from "./HelarcNativeTaskReaders.js";
+import {bindWorkChange,snapshotWorkChangeScope,workChangeDefinition} from "../HelarcWorkChangeControl.js";
 
 const ref=(id:string)=>({id,revision:"1"});
 function binding(protocol:ModelInteractionProtocolRef=OPENAI_RESPONSES,adapter=OPENAI_RESPONSES_ADAPTER,activityId="activity"):HelarcNativeTaskBinding{
@@ -39,6 +40,29 @@ describe("native Helarc task interpretation",()=>{
     expect(result.kind).toBe("propose_completion");expect(result.ending).toMatchObject({disposition:"adopted_current",response:"Report"});
     expect(result.calls[0].call.modelCallRef.turnId).toBeNull();expect(result.ending?.sources[0].position.value).toBe("/output/0/content/0");
     expect(result.evidence.sources.map(s=>s.position.value)).toEqual(["","/output/0/content/0","/output/1"]);
+  });
+  it("correlates an explicit proposal against only that recipient's original revision and evidence",()=>{
+    for(const [protocol,adapter] of [[OLLAMA_CHAT,OLLAMA_CHAT_ADAPTER],[DEEPSEEK_CHAT_COMPLETIONS,DEEPSEEK_CHAT_ADAPTER],
+      [OPENAI_RESPONSES,OPENAI_RESPONSES_ADAPTER]] as const){
+      const b=binding(protocol,adapter),name="propose_work_change";
+      const scope=snapshotWorkChangeScope({runId:"root",controllerRequestId:b.controllerRequestId,
+        work:[{label:"network check",ref:{run:{id:"root"},id:"A",revision:"3"}}],
+        facts:[{label:"read manifest",ref:{owner:"local-read",kind:"result",id:"read",revision:"2"}}]},b.controllerRequestId);
+      const raw={...b,catalog:[...b.catalog,{definition:workChangeDefinition(scope),binding:{kind:"control",callableName:name,control:name,scope} as const}]};
+      const bound={...raw,catalogRevision:nativeTaskCatalog(raw).revision};
+      const args={replace:["network check"],preserve:[],arrangement:"Use the locally verified manifest",tradeoffs:"No online verification",
+        evidence:["read manifest"],constraints:[]};
+      const p=protocol.id===OPENAI_RESPONSES.id?interpretHelarcResponses(response([call(name,JSON.stringify(args))]),bound):
+        protocol.id===OLLAMA_CHAT.id?interpretHelarcOllama({model:"m",done:true,done_reason:"stop",message:{role:"assistant",content:"",
+          tool_calls:[{function:{name,arguments:args}}]}},bound):interpretHelarcDeepSeek({id:"d",object:"chat.completion",choices:[
+          {index:0,finish_reason:"tool_calls",message:{role:"assistant",content:"",tool_calls:[{id:"p",type:"function",function:{name,arguments:JSON.stringify(args)}}]}}]},bound);
+      expect(p.rejections).toEqual([]);
+      const original=p.calls[0]!.call,candidate=bindWorkChange(original,scope,"root");
+      expect(candidate).toMatchObject({kind:"state_transition",transition:"work_change",modelCallRef:original.modelCallRef,
+        input:{replace:[scope.work[0]!.ref],evidence:[scope.facts[0]!.ref],rationale:{tradeoffs:args.tradeoffs}}});
+      expect(bindWorkChange({...original,input:{...args,evidence:["private Child receipt"]}},scope,"root").kind).toBe("model_call_rejection");
+      expect(()=>bindWorkChange(original,scope,"sibling")).toThrow("scope_mismatch");
+    }
   });
   it("keeps explicit empty and whitespace replies distinct from omission",()=>{
     for(const value of ["","  "]){const p=interpretHelarcResponses(response([text("not selected"),call("final_result",JSON.stringify({response:value}))]),binding());expect(p.ending?.response).toBe(value);}

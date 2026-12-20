@@ -119,6 +119,9 @@ export interface ActionExecutionRequest<TRequest = unknown> {
   readonly deadlineAt: string;
   readonly maxAttempts: number;
   readonly isProgressionBasisCurrent: () => boolean;
+  readonly claimWorkDispatch?: (subject:import("@agent-anything/canonical-action/subject").ActionSubjectRevisionRef,
+    attempt:import("@agent-anything/canonical-action/subject").ActionAttemptRef,fingerprint:string,
+    preparation:{readonly recordId:string;readonly fingerprint:string;readonly authority:CapturedActionAuthorityBasis})=>Promise<"eligible"|"withheld">;
   readonly authority: {
     readonly captureBasis: () => CapturedActionAuthorityBasis;
     readonly isBasisCurrent: (basis: CapturedActionAuthorityBasis) => boolean;
@@ -166,6 +169,8 @@ export interface ActionExecutionCoordinatorDependencies {
 }
 
 export type ActionExecutionNotification =
+  | {readonly kind:"attempt_observed";readonly runId:string;readonly actionId:string;readonly attemptId:string;
+      readonly status:"settled"|"observed_effect"|"unknown";readonly evidenceRefs:readonly string[];readonly occurredAt:string;readonly code:string|null}
   | {
       readonly kind: "prepared";
       readonly runId: string;
@@ -325,11 +330,10 @@ export class ActionExecutionCoordinator {
       const attempts = records.attempts.map(attempt => ({id: attempt.intent.request.attempt.id,
         action: attempt.intent.request.attempt.action, ordinal: attempt.intent.request.attempt.ordinal}));
       if (!sandbox) {
-        const finding = recovery.attempts === null ? {status: "unknown" as const,
-          code: "action_interrupted_outcome_unknown", evidenceRefs: []} : await recovery.attempts.reconcile({
-            intent: last.intent, preparation});
+        const observation=await recovery.attempts?.reconcile({intent:last.intent,preparation});
+        const finding=observation??{status:"unknown" as const,code:"action_interrupted_outcome_unknown",evidenceRefs:[]};
         reconciliation = {intentRecordId: last.recordId, status: finding.status,
-          evidenceRefs: finding.evidenceRefs, code: finding.status === "unknown" ? finding.code : null};
+          evidenceRefs: finding.evidenceRefs, code: finding.status === "settled" ? null : finding.code};
         step.check("reconciliation", finding.status === "settled" ? "passed" : "not_satisfied",
           {status: finding.status, evidenceCount: finding.evidenceRefs.length});
         step.output(flow.material("Attempt reconciliation", "assessed", reconciliation, "execution"));
@@ -338,22 +342,28 @@ export class ActionExecutionCoordinator {
               !sameRetainedValue(finding.result.attempt, last.intent.request.attempt)) reject("action_recovery_evidence_invalid");
           sandbox = finding.result;
         } else {
-          if (!finding.code.trim()) reject("action_recovery_evidence_invalid");
+          const observed=finding.status==="observed_effect";
+          if (!finding.code.trim() || observed && (!sameRetainedValue(finding.attempt,last.intent.request.attempt) ||
+              !finding.evidenceRefs.length || finding.evidenceRefs.some(ref=>!ref.trim()))) reject("action_recovery_evidence_invalid");
           const settlement: CanonicalActionSettlement = {
-            ...preparedSettlement(request, preparation.prepared, "unknown_effect", "action-execution", finding.code,
+            ...preparedSettlement(request, preparation.prepared, observed?"partial":"unknown_effect", "action-execution", finding.code,
               `${request.action.id}:recovered_settlement`, this.now(), attempts),
-            effectCertainty: "unknown", completionExtent: "unknown", reconciliationRequired: true,
+            effectCertainty: observed?"confirmed":"unknown", completionExtent: "unknown", reconciliationRequired: true,
           };
           await this.record("settlement", request.action.id, null, () => this.dependencies.records.recordPostEffect({
             runId: request.runId, binding: request.binding, settlement, sandbox: null, prepared: preparation.prepared, reconciliation}));
+          if(observation)this.notify({kind:"attempt_observed",runId:request.runId,actionId:request.action.id,attemptId:last.intent.request.attempt.id,
+            status:finding.status,evidenceRefs:finding.evidenceRefs,occurredAt:this.now(),code:finding.code});
           const semanticResult = await adapter.adapter.settle(preparation.prepared, settlement);
-          flow.advance("settlement", {reused: false, settlementId: settlement.ref.id, outcome: "unknown_effect"});
+          flow.advance("settlement", {reused: false, settlementId: settlement.ref.id, outcome: settlement.status});
           flow.close("returned");
           return {status: "settled", settlement, semanticResult} as ActionRecoveryResult<TOutput>;
         }
         await this.record("attempt_result", request.action.id, sandbox.attempt.id, () => this.dependencies.records.recordAttemptResult({
           intentRecordId: last.recordId, result: sandbox!, recordedAt: this.now(),
           reconciliation: {evidenceRefs: finding.evidenceRefs}}));
+        this.notify({kind:"attempt_observed",runId:request.runId,actionId:request.action.id,attemptId:sandbox.attempt.id,
+          status:finding.status,evidenceRefs:finding.evidenceRefs,occurredAt:this.now(),code:null});
       } else step.check("reconciliation", "passed", {reason: "physical_result_retained"});
       if (canConsiderRetry(sandbox) && records.attempts.length < request.maxAttempts) {
         const retry = last.retry ?? await this.decideAndRecordRetry(request, preparation.prepared, sandbox, last.recordId);
@@ -733,10 +743,16 @@ export class ActionExecutionCoordinator {
           request.interruption.signal.aborted ? "action_retry_interrupted" : "action_deadline_exceeded");
       }
       const dispatchStep = flow.advance("sandbox", {executorId:captured.registration.executor.id});
+      const ordinal=ledger.getSnapshot().attempts.length+1,attemptId=`${request.action.id}:attempt:${ordinal}`;
+      if(request.claimWorkDispatch && await request.claimWorkDispatch(prepared.subject.ref,
+        {action:request.action,id:attemptId,ordinal},fingerprint,
+        {recordId:preparationReceipt.recordId,fingerprint,authority:authorityBasis})==="withheld"){
+        return this.settlePrepared<TOutput>(ledger,request,captured.adapter,prepared,"invalidated","execution-coordination","work_dispatch_withheld");
+      }
       await ledger.claimDispatch({
         expectedRevision: ledger.getSnapshot().revision,
         claimId: this.id("dispatch-claim"),
-        attemptId: `${request.action.id}:attempt:${ledger.getSnapshot().attempts.length + 1}`,
+        attemptId,
         planFingerprint: activeDispatchPlanFingerprint,
         claimedAt: this.now(),
       });

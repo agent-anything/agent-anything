@@ -6,7 +6,8 @@ import {SharedAcceptanceRejection,type SharedAcceptanceParticipant} from "./Shar
 
 /** The receipt for an old grant remains a fact; only a new grant needs an open recipient. */
 export function reportRecipientAdmission(control:(runId:string)=>RunExecutionControl|null,
-  fact:(id:string)=>ActivityPublishedFact|null,withdraw:(id:string,instance:string,recipient:MaterialRecipient,basis:string)=>void):SharedAcceptanceParticipant {
+  fact:(id:string)=>ActivityPublishedFact|null,withdraw:(id:string,instance:string,recipient:MaterialRecipient,basis:string)=>void,
+  purposeOpen?:(child:string,parent:MaterialRecipient)=>boolean):SharedAcceptanceParticipant {
   type Condition={pathId:string;accessId:string;recipient:MaterialRecipient};
   const reject=(code:string):never=>{throw new SharedAcceptanceRejection("report_recipient",code);};
   return {owner:"report_recipient",kinds:["require_open","withdraw_access"],prepare:(part,shared)=>{
@@ -39,6 +40,7 @@ export function reportRecipientAdmission(control:(runId:string)=>RunExecutionCon
     }
     if(digest(source.recipient)!==digest(handoff.child)||source.range.materialId!==handoff.version.materialId||source.range.version!==handoff.version.version)
       reject("report_access_admission_scope_invalid");
+    if(purposeOpen&&!purposeOpen(handoff.child.runId,p.recipient))reject("report_recipient_closed");
     if(fact(p.pathId+":stop"))reject("report_publication_withdrawn");
     const current=control(p.recipient.runId);
     if(!current)throw new Error("report_recipient_control_unavailable");

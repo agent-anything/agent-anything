@@ -316,6 +316,12 @@ export class HelarcExecutionStore implements ActionRecordPort, ActionRecoveryRec
     return result.acceptanceValue;
   }
   readonly sharedAcceptance:import("@agent-anything/agent-runtime/activity").SharedAcceptancePort={
+    acquireDispatch:async proposal=>{
+      const result=await this.request({kind:"acquire_dispatch",proposal});
+      if(!result||!("dispatchAcquisition" in result)||typeof result.dispatchAcquisition?.acquired!=="boolean"||
+        result.dispatchAcquisition.receipt?.id!==proposal.id)throw new ExecutionStoreError("dispatch_acquisition_reply_invalid");
+      return result.dispatchAcquisition;
+    },
     accept:async proposal=>{
       const result=await this.request({kind:"accept_shared",proposal});
       if(!result || !("acceptanceValue" in result) || !result.acceptanceValue)throw new ExecutionStoreError("acceptance_reply_invalid");
@@ -375,6 +381,11 @@ export class HelarcExecutionStore implements ActionRecordPort, ActionRecoveryRec
     return result.preparationValue;
   }
   readonly contextMaterialRetention = {
+    receiveReport:async(parent:string,child:string,result:{id:string;revision:string})=>{
+      const v=await this.contextMaterialRequest({kind:"receive_published_report",parent,child,result});
+      if(!v||!("kind" in v)||v.kind!=="report_reception")throw new ExecutionStoreError("execution_storage_protocol_invalid");
+      return v.status;
+    },
     prepare: async (transfer: import("./ContextMaterialDatabase.js").ContextMaterialTransfer) => {await this.contextMaterialRequest({kind:"prepare",transfer});},
     accept: async (transfer: import("./ContextMaterialDatabase.js").ContextMaterialTransfer) => {await this.contextMaterialRequest({kind:"accept",transfer});},
     release: async (consumerId: string) => {await this.contextMaterialRequest({kind:"release",consumerId});},
@@ -489,6 +500,54 @@ export class HelarcExecutionStore implements ActionRecordPort, ActionRecoveryRec
   async readRunControl(runId:string):Promise<import("./RunExecutionControl.js").RunExecutionControl|null> {
     return await this.request({kind:"read_run_control",runId}) as import("./RunExecutionControl.js").RunExecutionControl|null;
   }
+  async discoverOriginalReplies(scope:import("@agent-anything/host/transport").HostReplyScope,after:string|null,limit:number){
+    const r=await this.request({kind:"discover_replies",scope,after,limit});
+    if(!r||!("replyCandidates" in r))throw new ExecutionStoreError("reply_discovery_unconfirmed");
+    return r.replyCandidates;
+  }
+  async reportSource(child:string,decision?:import("@agent-anything/agent-runtime/delegation").RetainedReportDecision){
+    const r=await this.request({kind:"report_source",child,...(decision?{decision}:{})});
+    if(!r||!("reportSource" in r))throw new ExecutionStoreError("report_source_unconfirmed");return r.reportSource;
+  }
+  async selectReportPublication(publication:import("@agent-anything/agent-runtime/delegation").ReportPublication){
+    const r=await this.request({kind:"select_report_parts",publication});
+    if(!r||!("reportSelection" in r))throw new ExecutionStoreError("report_selection_unconfirmed");return r.reportSelection;
+  }
+  private async issueReportPurpose(h:import("@agent-anything/agent-runtime/delegation").ReportReception){
+    const r=await this.request({kind:"issue_report_purpose",h});
+    if(!r||!("reportReceipt" in r)||r.reportReceipt.id!==h.id)throw new ExecutionStoreError("report_purpose_unconfirmed");
+    await this.request({kind:"ack_report_purpose",h,receipt:r.reportReceipt});
+  }
+  async deliverOriginalReportPurpose(child:string){
+    const original=await this.readRunCommit(child+":commit:0"),h=original?.admission?.reportReception;
+    if(!h||h.child!==child)throw new ExecutionStoreError("original_report_reception_unavailable");
+    await this.issueReportPurpose(h);
+  }
+  private async notifyReportPurpose(h:import("@agent-anything/agent-runtime/delegation").ReportReception){
+    const finish=beginExecutionTiming(this.diagnostics,"storage.report_purpose.issue",{runId:h.parent,operationId:h.id});
+    try{await this.issueReportPurpose(h);finish();}
+    catch{finish("failed");} // H stays pending; the consumer still requires its own confirmed receipt.
+  }
+  async deliverPendingReportPurposes(root:string){
+    let after:string|null=null;
+    for(;;){
+      const r=await this.request({kind:"pending_report_purposes",root,after});
+      if(!r||!("pendingReportPurposes" in r))throw new ExecutionStoreError("report_purpose_unconfirmed");
+      if(!r.pendingReportPurposes.length)return;
+      for(const h of r.pendingReportPurposes){await this.notifyReportPurpose(h);after=h.id;}
+    }
+  }
+  async permitsOriginalReply(scope:import("@agent-anything/host/transport").HostReplyScope,
+    target:import("@agent-anything/host/transport").HostOriginalInteraction):Promise<boolean> {
+    const value=await this.request({kind:"check_reply_scope",scope,target});
+    if(!value || !("replyScopePermitted" in value) || typeof value.replyScopePermitted!=="boolean")
+      throw new ExecutionStoreError("execution_store_reply_invalid");
+    return value.replyScopePermitted;
+  }
+  async readOriginalReply(scope:import("@agent-anything/host/transport").HostReplyScope,
+    target:import("@agent-anything/host/transport").HostOriginalSubmission):Promise<import("@agent-anything/host/transport").HostOriginalReplyReceipt|null> {
+    return await this.request({kind:"read_original_reply",scope,target}) as import("@agent-anything/host/transport").HostOriginalReplyReceipt|null;
+  }
   async readTreeControl(rootRunId:string):Promise<readonly import("./RunExecutionControl.js").RunExecutionControl[]> {
     return await this.request({kind:"read_tree_control",rootRunId}) as readonly import("./RunExecutionControl.js").RunExecutionControl[];
   }
@@ -566,7 +625,9 @@ export class HelarcExecutionStore implements ActionRecordPort, ActionRecoveryRec
     return await this.request({kind: "commit_owner", commit: {kind: "run", value}}) as RunCommitReceipt;
   }
   async commitRunTree(commit: RunTreeCommit): Promise<RunTreeCommitReceipt> {
-    return await this.request({kind: "commit_run_tree", commit}) as RunTreeCommitReceipt;
+    const receipt=await this.request({kind:"commit_run_tree",commit}) as RunTreeCommitReceipt;
+    for(const run of commit.runs)if(run.admission?.reportReception)void this.notifyReportPurpose(run.admission.reportReception);
+    return receipt;
   }
   async readRunTreeCommit(recordId: string): Promise<RunTreeCommit | null> {
     return await this.request({kind: "read_run_tree_commit", recordId}) as RunTreeCommit | null;
@@ -770,7 +831,7 @@ export class HelarcExecutionStore implements ActionRecordPort, ActionRecoveryRec
 function commandContext(command?: ExecutionStoreCommand): ExecutionDiagnosticContext {
   if (!command) return {};
   const base = {command: command.kind};
-  if(command.kind==="accept_shared")return {...base,runId:command.proposal.scope,recordId:command.proposal.id,
+  if(command.kind==="accept_shared"||command.kind==="acquire_dispatch")return {...base,runId:command.proposal.scope,recordId:command.proposal.id,
     callerOwner:command.proposal.actor,callerPurpose:"shared-acceptance",operationId:command.proposal.id};
   if(command.kind==="activity_handoff")return {...base,...activityCommandObservation(command.command),returnKind:command.returnKind??"content"};
   const run = command.kind === "commit_run_tree" ? command.commit.runs[0]

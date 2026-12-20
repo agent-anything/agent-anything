@@ -1,3 +1,4 @@
+import {freezeNativeInputUse} from "./HelarcNativeInputUse.js";
 import {modelInputValueDigest as digest,assessInputCapacity,readModelResultContentTextSlot} from "@agent-anything/model-interaction/input";
 import {containsMaterialRange,type MaterialCustodyPort,type MaterialReadPage,type MaterialAccess,type MaterialHold,type MaterialAccessDescription} from "@agent-anything/context/custody";
 import type {RepresentationCatalogPort,RepresentationRecord,RepresentationJudgment} from "@agent-anything/context/representation";
@@ -143,13 +144,13 @@ export async function prepareHelarcNativeResultReception(i:HelarcNativeResultRec
     settings,settingSources:Object.keys(settings).map(field=>({field,source:"original-task-contract",digest:digest(settings[field])}))});
   const realization=realizeHelarcNativeInput(manifest,draft.wire,i.continuity);
   const omitted=manifest.groups.slice(0,realization.prefixGroups).reduce((total,g)=>total+g.items.length,0),field=body.input?"input":"messages";
-  const selected:HelarcRetainedNativeInput={kind:"helarc_native_input",manifest,...draft,workingSources,...realization,
+  const selected:HelarcRetainedNativeInput=freezeNativeInputUse({kind:"helarc_native_input",manifest,...draft,workingSources,...realization,
     resultPresentations:draft.resultPresentations.map(value=>{
       const index=Number(value.position.split("/").at(-1));let offset=0;
       const group=groups.find(g=>{const end=offset+g.items.length,includes=index>=offset&&index<end;offset=end;return includes;});
       if(!group||index<omitted)throw new TypeError("native_result_presentation_already_in_predecessor");
       return {...value,groupId:group.id,position:`/${field}/${index-omitted}`};
-    })};
+    })});
   const measurement=i.measurement?await (()=>{
     if(!p.measurement)throw new TypeError("native_result_measurement_unavailable");
     return p.measurement.measure({activity,native:selected,inputId,selection:i.measurement},signal);

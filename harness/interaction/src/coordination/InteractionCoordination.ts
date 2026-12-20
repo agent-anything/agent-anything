@@ -1,7 +1,10 @@
+import { interactionProtocolKey as protocolKey } from "../protocol/index.js";
 import {
   snapshotInteractionProtocolRef,
   snapshotInteractionRequestRef,
   type InteractionProtocol,
+  type InteractionApplyInput,
+  type InteractionApplicationObservation,
   type InteractionProtocolRef,
   type InteractionRequest,
   type InteractionRequestRef,
@@ -44,9 +47,11 @@ export interface InteractionProtocolRegistration<
 export interface CapturedInteractionProtocol {
   readonly ref: InteractionProtocolRef;
   createRequest(input: Parameters<InteractionProtocol<string, unknown, unknown, unknown, unknown, unknown>["createRequest"]>[0]): ReturnType<InteractionProtocol<string, unknown, unknown, unknown, unknown, unknown>["createRequest"]>;
+  originalAnswerBytes?(submission:unknown,applied:unknown):Uint8Array|null;
   validateSubmission(request: InteractionRequest<string, unknown, unknown>, candidate: unknown): unknown;
   resolve(input: { readonly request: InteractionRequest<string, unknown, unknown>; readonly submissionId: string; readonly submission: unknown; readonly receivedAt: string }): unknown;
-  apply(input: { readonly request: InteractionRequest<string, unknown, unknown>; readonly resolution: unknown; readonly resolvedAt: string }): unknown | Promise<unknown>;
+  apply(input: InteractionApplyInput<string, unknown>): unknown | Promise<unknown>;
+  observeApplication?(input: InteractionApplyInput<string, unknown>): Promise<InteractionApplicationObservation<unknown>>;
 }
 
 export interface InteractionProtocolRegistrySnapshot {
@@ -77,6 +82,7 @@ export function createInteractionProtocolRegistrySnapshot(
       typeof input.protocol.validateSubmission !== "function" ||
       typeof input.protocol.resolve !== "function" ||
       typeof input.protocol.apply !== "function"
+      || (input.protocol.observeApplication !== undefined && typeof input.protocol.observeApplication !== "function")
     ) fail("interaction_protocol_invalid", "Protocol implementation is incomplete.", `${path}.protocol`);
     const key = protocolKey(ref);
     if (captured.has(key)) fail("interaction_protocol_duplicate", `Duplicate protocol '${key}'.`, path);
@@ -86,6 +92,8 @@ export function createInteractionProtocolRegistrySnapshot(
       validateSubmission: input.protocol.validateSubmission.bind(input.protocol) as CapturedInteractionProtocol["validateSubmission"],
       resolve: input.protocol.resolve.bind(input.protocol) as CapturedInteractionProtocol["resolve"],
       apply: input.protocol.apply.bind(input.protocol) as CapturedInteractionProtocol["apply"],
+      ...(input.protocol.originalAnswerBytes?{originalAnswerBytes:input.protocol.originalAnswerBytes.bind(input.protocol)}:{}),
+      ...(input.protocol.observeApplication ? {observeApplication:input.protocol.observeApplication.bind(input.protocol)} : {}),
     }));
   }
   const protocols = Object.freeze([...captured.values()].map(({ ref }) => ref).sort((left, right) => protocolKey(left).localeCompare(protocolKey(right))));
@@ -116,8 +124,4 @@ export function snapshotPendingInteractionRef(
     lifecycle: input.lifecycle,
     blockingScope: input.blockingScope,
   });
-}
-
-function protocolKey(ref: InteractionProtocolRef): string {
-  return `${ref.owner}:${ref.kind}@${ref.revision}`;
 }

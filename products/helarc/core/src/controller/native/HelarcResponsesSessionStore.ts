@@ -1,4 +1,4 @@
-import type { SharedAcceptancePort } from "@agent-anything/agent-runtime/activity";
+import { acquireSharedDispatch, type SharedAcceptancePort } from "@agent-anything/agent-runtime/activity";
 import { retainProtocolContent,readProtocolContent,type ProtocolExecutionJournal,type ProtocolExecutionFence,type ProtocolEvidenceScope,
   type ProtocolEvidenceRevision,type ProtocolContentRef,type ProtocolContentWork,type ProtocolJournalRecord,type ProtocolExecutionState,
   type ProtocolReconciliationHandoff,type ProtocolJournalPart } from "@agent-anything/agent-runtime/model-access";
@@ -167,12 +167,15 @@ export class HelarcResponsesSessionStore implements ResponsesSessionStore {
     const registerDispatch=async()=>{
       if(segment?.kind==="dispatch"||segment?.kind==="outcome")await this.accountOperation(segment,state,record);
     };
-    if(await committed()){await registerDispatch();return;}
+    const dispatching=segment?.kind==="dispatch";
+    if(await committed()){await registerDispatch();if(dispatching)throw new TypeError("responses_dispatch_already_committed");return;}
     try{
       const proposal={scope:c.scope.runId,actor:c.scope.owner,parts};
-      const receipt=await c.acceptance.accept({id:`responses-checkpoint:${digest(proposal)}`,...proposal});
+      const original={id:`responses-checkpoint:${digest(proposal)}`,...proposal};
+      const receipt=dispatching?await acquireSharedDispatch(c.acceptance,original):await c.acceptance.accept(original);
       if(receipt.outcome!=="accepted")throw new TypeError(`responses_custody_not_accepted:${receipt.rejection?.code}`);
     }catch(error){
+      if(dispatching)throw error;
       if(await committed()){await registerDispatch();return;}
       const current=await c.journal.command({kind:"state",activityId:c.fence.activityId}) as ProtocolExecutionState|null;
       if(record?.kind==="observation"&&current&&digest(current.fence)!==digest(c.fence)){

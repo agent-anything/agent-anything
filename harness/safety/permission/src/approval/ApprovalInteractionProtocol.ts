@@ -7,6 +7,7 @@ import type {
   InteractionRequestRef,
   InteractionResolveInput,
 } from "@agent-anything/interaction/protocol";
+import type { InteractionApplicationRef } from "@agent-anything/interaction/records";
 import {
   snapshotInteractionProtocolRef,
   snapshotInteractionRequest,
@@ -23,6 +24,9 @@ import { snapshotApprovalDecisionSubmission } from "./ApprovalSnapshots.js";
 
 export const APPROVAL_INTERACTION_PROTOCOL: InteractionProtocolRef<"approval"> =
   Object.freeze({ owner: "permission", kind: "approval", revision: "1" });
+
+export const SINGLE_ANSWER_APPROVAL_PROTOCOL: InteractionProtocolRef<"approval"> =
+  Object.freeze({ owner: "permission", kind: "approval", revision: "2" });
 
 export interface ApprovalInteractionSubject {
   readonly requirement: ApprovalRequirement;
@@ -45,7 +49,10 @@ export interface ApprovalInteractionHandlers {
     subject: ApprovalInteractionSubject,
     resolution: ApprovalInteractionResolution,
     request: InteractionRequestRef<"approval">,
+    application: InteractionApplicationRef,
   ): ApprovalApplicationOutcome | Promise<ApprovalApplicationOutcome>;
+  /** Read the original attempt. Absence of an owner reader does not prove non-application. */
+  readonly observeDecision?: NonNullable<ApprovalInteractionProtocol["observeApplication"]>;
 }
 
 export type ApprovalInteractionProtocol = InteractionProtocol<
@@ -60,8 +67,21 @@ export type ApprovalInteractionProtocol = InteractionProtocol<
 export function createApprovalInteractionProtocol(
   handlers: ApprovalInteractionHandlers,
 ): ApprovalInteractionProtocol {
+  return approvalProtocol(handlers, APPROVAL_INTERACTION_PROTOCOL, null);
+}
+
+/** Explicit opt-in for a combination that supports a trusted clock and version-scoped admission. */
+export function createSingleAnswerApprovalProtocol(
+  handlers: ApprovalInteractionHandlers, clockId: string,
+): ApprovalInteractionProtocol {
+  if (!clockId) throw new TypeError("A single-answer approval binding requires its original trusted clock.");
+  return approvalProtocol(handlers,SINGLE_ANSWER_APPROVAL_PROTOCOL,clockId);
+}
+
+function approvalProtocol(handlers: ApprovalInteractionHandlers, ref: InteractionProtocolRef<"approval">,
+  clockId: string | null): ApprovalInteractionProtocol {
   return Object.freeze({
-    ref: snapshotInteractionProtocolRef(APPROVAL_INTERACTION_PROTOCOL),
+    ref: snapshotInteractionProtocolRef(ref),
     createRequest(input: InteractionCreateInput<
       ApprovalInteractionSubject,
       ApprovalReviewRequest
@@ -85,11 +105,15 @@ export function createApprovalInteractionProtocol(
       return snapshotInteractionRequest({
         ref: {
           id: input.requestId,
-          protocol: APPROVAL_INTERACTION_PROTOCOL,
+          protocol: ref,
           requestVersion: input.requestVersion,
           subject: input.subjectRef,
         },
         subject: input.subject,
+        ...(clockId === null ? {} : {receiptTerms: {
+          answers: "single" as const, deadline: input.expiresAt === null
+            ? {kind: "none" as const} : {kind: "trusted_receipt_before" as const, clockId},
+        }}),
         correlation: input.correlation,
         parentRunAction: input.parentRunAction,
         presentation: input.presentation,
@@ -135,6 +159,7 @@ export function createApprovalInteractionProtocol(
         decision,
       });
     },
+    ...(handlers.observeDecision ? {observeApplication: handlers.observeDecision.bind(handlers)} : {}),
     apply(input: InteractionApplyInput<
       "approval",
       ApprovalInteractionResolution,
@@ -145,6 +170,7 @@ export function createApprovalInteractionProtocol(
         input.request.subject,
         input.resolution,
         input.request.ref,
+        input.application,
       );
     },
   });

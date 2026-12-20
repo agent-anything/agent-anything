@@ -3,7 +3,7 @@ import {modelInputValueDigest as digest} from "@agent-anything/model-interaction
 import type {ProtocolRevisionRef} from "@agent-anything/model-interaction/protocol";
 import {readProtocolContent,readProtocolInputRejection,type ProtocolExecutionState,type ProtocolPurposeAcceptance,type ProtocolReconciliationHandoff} from "@agent-anything/agent-runtime/model-access";
 import type {SharedAcceptancePart} from "@agent-anything/agent-runtime/activity";
-import {helarcNativeTaskResultDeliveries,acceptHelarcNativeInputReceipt,type HelarcNativeTaskDelivery,type HelarcNativeRunTask} from "@agent-anything/helarc/controller";
+import {helarcNativeTaskResultDeliveries,readHelarcBoundResultParts,acceptHelarcNativeInputReceipt,type HelarcNativeTaskDelivery,type HelarcNativeRunTask} from "@agent-anything/helarc/controller";
 import type {ContextMaterialRef} from "@agent-anything/context/material";
 import {snapshotContextMaterialRef} from "@agent-anything/context/material";
 import {materialViewReference,type MaterialHold,type MaterialDeliveryState,type MaterialDeliveryGuard,type MaterialRecipient,
@@ -156,15 +156,9 @@ export class HelarcNativeReportDelivery implements HelarcNativeTaskDelivery {
       if(!acceptance||digest(acceptance.evidence.acceptance)!==digest(execution.accepted))throw new TypeError("report_delivery_original_receipt_missing");
       const prepared=JSON.parse((await readProtocolContent(this.store.protocolJournal,execution.input,activityId,32*1024*1024)).toString()) as HelarcNativeRunTask;
       if(prepared.format!=="helarc.native-prepared-task.v1")throw new TypeError("report_delivery_task_input_required");
-      const body=JSON.parse(prepared.wire.body),matching=prepared.results.filter(mapping=>{
-        const match=/^\/(input|messages)\/(\d+)$/.exec(mapping.position),item=match?body[match[1]!]?.[Number(match[2])]:null;
-        if(!item||digest(item)!==mapping.contentDigest)throw new TypeError("report_delivery_original_position_changed");
-        const text=item.type==="function_call_output"?item.output:item.role==="tool"?item.content:null;
-        if(typeof text!=="string")throw new TypeError("report_delivery_original_result_changed");
-        const value=JSON.parse(text)?.result;
-        if(value?.kind!=="descendant_run"||value.output?.report?.status!=="retained_material")return false;
-        const reference=snapshotContextMaterialRef(value.output.report.reference);
-        return digest(helarcReportDeliveryRef(reference,recipient))===digest(identity);
+      const matching=readHelarcBoundResultParts(prepared).flatMap(({mapping,value})=>{
+        const report=this.materialDeliveryRef(value?.result,recipient);
+        return report&&digest(report)===digest(identity)?[mapping]:[];
       });
       if(matching.length!==1)throw new TypeError("report_delivery_original_reference_missing");
       await acceptHelarcNativeInputReceipt(prepared,acceptance,{journal:this.store.protocolJournal,acceptance:this.store.sharedAcceptance,selections:this.store.contextSelections});
@@ -224,13 +218,16 @@ export class HelarcNativeReportDelivery implements HelarcNativeTaskDelivery {
         contract:state.obligation.contract.ref,authorization,inFlightResolution:resolution}}}]);
     await this.store.materialCustody.command({kind:"release",holdId:state.obligation.holdId,basis:request.id});return "disposed";
   }
+  private materialDeliveryRef(value:unknown,recipient:MaterialRecipient){
+    const content=value as {kind?:unknown;output?:{report?:{status?:unknown;reference?:unknown}}}|null;
+    if(content?.kind!=="descendant_run"||content.output?.report?.status!=="retained_material")return null;
+    return helarcReportDeliveryRef(snapshotContextMaterialRef(content.output.report.reference),recipient);
+  }
   private deliveries(prepared:HelarcNativeRunTask,input:Parameters<HelarcNativeTaskDelivery["select"]>[1]){
     const recipient={runId:prepared.binding.scope.runId,recipient:prepared.binding.scope.recipientId,purpose:prepared.binding.scope.purpose.id};
     return helarcNativeTaskResultDeliveries(prepared,input).flatMap(({result,position,contentDigest})=>{
-      const content=result.content as {kind?:unknown;output?:{report?:{status?:unknown;reference?:unknown}}}|null;
-      if(content?.kind!=="descendant_run"||content.output?.report?.status!=="retained_material")return [];
-      const reference=snapshotContextMaterialRef(content.output.report.reference);
-      return [{ref:helarcReportDeliveryRef(reference,recipient),position,contentDigest}];
+      const ref=this.materialDeliveryRef(result.content,recipient);
+      return ref?[{ref,position,contentDigest}]:[];
     });
   }
   private state(identity:ProtocolRevisionRef){return this.store.materialDeliveries.query({kind:"obligation",ref:identity}) as Promise<MaterialDeliveryState|null>;}

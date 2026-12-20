@@ -93,6 +93,10 @@ import type { Provider } from "@agent-anything/model-interaction";
 import type { HelarcProviderProfile } from "@agent-anything/helarc/configuration";
 import type { RuntimeEvent, RuntimeEventPublisher } from "@agent-anything/observability/events";
 import type { SessionAuthorizationStore } from "@agent-anything/permission";
+import { SINGLE_ANSWER_APPROVAL_PROTOCOL } from "@agent-anything/permission";
+import type {HostOriginalSubmission} from "@agent-anything/host/transport";
+import {submitHelarcActiveReply} from "./HelarcOriginalReplyOwner.js";
+type InteractionRequestRef=HostOriginalSubmission["request"];
 import type { WorkspaceIdentity } from "@agent-anything/workspace/identity";
 import {
   listSelectedWorkspaces,
@@ -134,7 +138,38 @@ export type HelarcHostRunLimitsInput = Partial<Omit<RunLimits, "plan">> & {
 };
 export type HelarcHostRunTreeLimitsInput = Partial<RunTreeLimits>;
 
+type ParticipantName = "answerDeliveryOwner" | "reportPublisher" | "childHistoryOwner" | "interactionReviewParticipant" | "workChangeParticipants";
+type RetainedParticipants = {
+  readonly [K in ParticipantName]?: readonly NonNullable<PrepareHelarcHostRunInput[K]>[];
+};
+
 export interface PrepareHelarcHostRunInput {
+  /** Installed historical owners; never considered for new work. */
+  readonly retainedParticipants?: RetainedParticipants;
+  readonly bindWorkPorts?: import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["bindWorkPorts"];
+  readonly childHistoryOwner?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["childHistoryOwner"];
+  readonly answerDeliveryOwner?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["answerDeliveryOwner"];
+  readonly reportPublisher?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["reportPublisher"];
+  readonly interactionReviewParticipant?:{
+    readonly binding:{readonly id:string;readonly revision:string};
+    readonly originalOwner:NonNullable<import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["originalReviewOwner"]>;
+  };
+  readonly workChangeParticipants?:{
+    readonly readConditionFinding?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["readConditionFinding"];
+    readonly readDependencyBasis?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["readWorkDependencyBasis"];
+    readonly binding:{readonly id:string;readonly revision:string;readonly dispatchCustody?:"retained_until_transfer"};
+    readonly readAssignment:NonNullable<import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["readDelegatedActionWork"]>;
+    readonly assessReplacement?:import("@agent-anything/agent-runtime/execution-coordinator").RunExecutionCoordinatorDependencies["assessWorkReplacement"];
+    readonly visibleScope:NonNullable<import("@agent-anything/helarc/composition").HelarcNativeTaskCompositionPorts["workChangeScope"]>;
+  };
+  readonly directActions?:import("@agent-anything/helarc/composition").CreateHelarcProductCompositionInput["directActions"];
+  readonly humanReplyAccess?: import("./HelarcOriginalReplyOwner.js").HelarcHumanReplyAccess;
+  readonly humanReceiptClock?: {
+    readonly id: string;
+    readonly now: () => string;
+    readonly selectForNewWork: boolean;
+    readonly scheduling: import("@agent-anything/agent-runtime/execution-coordinator").InteractionScheduling;
+  };
   readonly createProductStart?: (workspace: WorkspaceSelection) => import("@agent-anything/helarc/work-context").HelarcRunStartCommit;
   readonly conversationSourceRunId?: string;
   readonly activityHost:HelarcActivityHost;
@@ -267,7 +302,71 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
   if (runContext.workspace === null) {
     throw new TypeError("Helarc requires a resolved Run Workspace.");
   }
+  const clock = input.humanReceiptClock;
+  const originalBindings = input.recoveryAdmission?.executionBindings;
+  function originalParticipant<T extends {binding:{id:string;revision:string}}>(key:ParticipantName,supplied:T|undefined,installed:readonly T[]=[]):T|undefined{
+    const frozen=originalBindings&&typeof originalBindings==="object"&&Object.hasOwn(originalBindings,key)?
+      (originalBindings as Record<string,unknown>)[key]:undefined;
+    if(!input.recoveryAdmission){
+      if(supplied&&(!supplied.binding.id.trim()||!supplied.binding.revision.trim()))throw new HelarcRecoveryBindingError(key);
+      return supplied;
+    }
+    if(frozen===undefined)return undefined;
+    const matches=[...new Set(supplied?[supplied,...installed]:installed)].filter(p=>sameBinding(frozen,p.binding));
+    if(matches.length!==1||!matches[0]!.binding.id.trim()||!matches[0]!.binding.revision.trim())throw new HelarcRecoveryBindingError(key);
+    return matches[0];
+  }
+  const answerDeliveryOwner=originalParticipant("answerDeliveryOwner",input.answerDeliveryOwner,input.retainedParticipants?.answerDeliveryOwner);
+  const installedPublisher=originalParticipant("reportPublisher",input.reportPublisher,input.retainedParticipants?.reportPublisher);
+  const reportPublisher:typeof installedPublisher=installedPublisher&&{
+    binding:installedPublisher.binding,
+    ...(installedPublisher.read?{read:installedPublisher.read.bind(installedPublisher)}:{}),
+    ...(installedPublisher.readDecision?{readDecision:async original=>{
+      const db=input.executionStore,child=original.audience.child;
+      await db.deliverOriginalReportPurpose(child);
+      const prior=await db.reportSource(child);
+      if(prior)return prior;
+      const decision=await installedPublisher.readDecision!(original);
+      const retained=await db.reportSource(child,decision);
+      if(!retained)throw new TypeError("report_source_decision_unconfirmed");
+      return retained;
+    }}:{})
+  };
+  const childHistoryOwner=originalParticipant("childHistoryOwner",input.childHistoryOwner,input.retainedParticipants?.childHistoryOwner);
+  const retainedReview=originalBindings&&typeof originalBindings==="object"&&"interactionReviewParticipant" in originalBindings?
+    originalBindings.interactionReviewParticipant:undefined;
+  const reviewParticipant=originalParticipant('interactionReviewParticipant',input.interactionReviewParticipant,input.retainedParticipants?.interactionReviewParticipant);
+  if((retainedReview!==undefined&&(!reviewParticipant||!sameBinding(retainedReview,reviewParticipant.binding)))||
+    (reviewParticipant&&(!reviewParticipant.binding.id.trim()||!reviewParticipant.binding.revision.trim()||typeof reviewParticipant.originalOwner!=="function")))
+    throw new HelarcRecoveryBindingError("interaction-review-participant");
+  const originalWork=originalBindings && typeof originalBindings==="object" && "workChangeParticipants" in originalBindings?
+    originalBindings.workChangeParticipants:undefined;
+  const workParticipants=originalParticipant('workChangeParticipants',input.workChangeParticipants,input.retainedParticipants?.workChangeParticipants);
+  const retainedDependencies=originalBindings&&typeof originalBindings==="object"&&"workDependencyParticipant" in originalBindings?
+    originalBindings.workDependencyParticipant:undefined;
+  const dependencyReader=input.recoveryAdmission&&retainedDependencies===undefined?undefined:workParticipants?.readDependencyBasis;
+  const retainedCondition=originalBindings&&typeof originalBindings==="object"&&"conditionFindingParticipant" in originalBindings?
+    originalBindings.conditionFindingParticipant:undefined;
+  const conditionReader=input.recoveryAdmission&&retainedCondition===undefined?undefined:workParticipants?.readConditionFinding;
+  if(retainedCondition!==undefined&&(!conditionReader||!sameBinding(retainedCondition,workParticipants?.binding)))
+    throw new HelarcRecoveryBindingError("condition-finding-participant");
+  if(retainedDependencies!==undefined&&(!dependencyReader||!sameBinding(retainedDependencies,workParticipants?.binding)))
+    throw new HelarcRecoveryBindingError("work-dependency-participant");
+  if((originalWork!==undefined && (!workParticipants || !sameBinding(originalWork,workParticipants.binding))) ||
+    (workParticipants && (!("native" in input) || !workParticipants.binding.id.trim() || !workParticipants.binding.revision.trim() ||
+      (workParticipants.binding.dispatchCustody!==undefined&&workParticipants.binding.dispatchCustody!=="retained_until_transfer"))))
+    throw new HelarcRecoveryBindingError("work-change-participants");
+  const originalClock = originalBindings && typeof originalBindings === "object" && "humanApprovalReceipt" in originalBindings
+    ? originalBindings.humanApprovalReceipt : undefined;
+  const available = input.permissionPreset === "ask_for_approval" && clock
+    ? {revision:"2" as const, clockId:clock.id} : undefined;
+  if (originalClock !== undefined && (!available || !sameBinding(originalClock,available))) {
+    throw new HelarcRecoveryBindingError("humanApprovalReceipt");
+  }
+  const humanReceipt = (input.recoveryAdmission ? originalClock !== undefined : clock?.selectForNewWork) ? available : undefined;
   const now = input.now ?? (() => new Date().toISOString());
+  const usesReceiptClock=({protocol:p}:InteractionRequestRef)=>p.kind===SINGLE_ANSWER_APPROVAL_PROTOCOL.kind &&
+    p.owner===SINGLE_ANSWER_APPROVAL_PROTOCOL.owner && p.revision===SINGLE_ANSWER_APPROVAL_PROTOCOL.revision;
   const runLimits = resolveHelarcRunLimits(input.runLimits);
   const runTreeLimits = resolveHelarcRunTreeLimits(input.runTreeLimits);
   const runTreeResources = resolveHelarcRunTreeResources(runLimits, runTreeLimits);
@@ -286,6 +385,7 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
     platform,
   });
   const permissions = await createHelarcHostPermissionComposition({
+    humanReceipt,
     preset: input.permissionPreset,
     productRunId: input.productRunId,
     sessionId: input.sessionId,
@@ -339,11 +439,12 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
     now,
   });
   const activityInput={rootRunId,store:input.executionStore,host:input.activityHost,deliveryMode:input.responseDelivery??"buffered" as const,now};
-  const nativeActivities="native" in input?input.native.compose({...activityInput,context:nativeContext!}):null;
+  const nativeActivities="native" in input?input.native.compose({...activityInput,context:nativeContext!,workChangeScope:workParticipants?.visibleScope}):null;
   if(nativeActivities&&input.recoveryAdmission?.version===4)nativeActivities.restoreCompositions(input.recoveryAdmission.model);
   const legacyActivities="native" in input?null:createHelarcRunActivityComposition({...activityInput,provider:input.provider,context:legacyContext!});
   const activities=nativeActivities??legacyActivities!;
   const productInput={
+    directActions:input.directActions,
     materialHandoff: input.executionStore ? createHelarcMaterialHandoff(input.executionStore) : undefined,
     executionEvidence: input.executionStore,
     executionEvidenceAccess: executionAccess,
@@ -388,7 +489,22 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
       cwd:s.initialCwd,startedAt:s.startedAt,completedAt:s.finishedAt,exitCode:s.rootExit?.code ?? null,
       invocationId:s.origin?.invocationId ?? null,attemptId:s.origin?.attemptId ?? null});
   };
+  const replyPrincipal=input.recoveryAdmission
+    ? (originalBindings && typeof originalBindings==="object" && "humanReplyPrincipal" in originalBindings
+      ? originalBindings.humanReplyPrincipal : undefined)
+    : input.humanReplyAccess?.actorId;
+  if(replyPrincipal!==undefined && (typeof replyPrincipal!=="string"||!replyPrincipal||/\s/.test(replyPrincipal)))
+    throw new HelarcRecoveryBindingError("humanReplyPrincipal");
   const executionBindings = {
+      ...(conditionReader?{conditionFindingParticipant:{...workParticipants!.binding}}:{}),
+      ...(reviewParticipant?{interactionReviewParticipant:{...reviewParticipant.binding}}:{}),
+      ...(answerDeliveryOwner?{answerDeliveryOwner:{...answerDeliveryOwner.binding}}:{}),
+      ...(reportPublisher?{reportPublisher:{...reportPublisher.binding}}:{}),
+      ...(childHistoryOwner?{childHistoryOwner:{...childHistoryOwner.binding}}:{}),
+      ...(dependencyReader?{workDependencyParticipant:{...workParticipants!.binding}}:{}),
+      ...(workParticipants?{workChangeParticipants:{...workParticipants.binding}}:{}),
+      ...(replyPrincipal!==undefined?{humanReplyPrincipal:replyPrincipal}:{}),
+      ...(humanReceipt ? {humanApprovalReceipt:humanReceipt} : {}),
       activities:nativeActivities?.definition??HELARC_RUN_ACTIVITY_COMPOSITION,
       platform,
       enforcement,
@@ -455,6 +571,17 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
     }));
   };
   const runner = new RunExecutionCoordinator({
+      ...(input.bindWorkPorts?{bindWorkPorts:input.bindWorkPorts}:{}),
+      ...(reviewParticipant?{originalReviewOwner:reviewParticipant.originalOwner}:{}),
+      ...(answerDeliveryOwner?{answerDeliveryOwner}:{}),...(reportPublisher?{reportPublisher,selectReportPublication:input.executionStore.selectReportPublication.bind(input.executionStore)}:{}),
+      ...(childHistoryOwner?{childHistoryOwner}:{}),
+      ...(dependencyReader?{readWorkDependencyBasis:dependencyReader}:{}),
+      ...(conditionReader?{readConditionFinding:conditionReader}:{}),
+      ...(workParticipants?{readDelegatedActionWork:workParticipants.readAssignment,
+        ...(workParticipants.binding.dispatchCustody?{delegatedDispatchCustody:workParticipants.binding.dispatchCustody}:{}),
+        ...(workParticipants.assessReplacement?{assessWorkReplacement:workParticipants.assessReplacement}:{})}:{}),
+    ...(humanReceipt && clock ? {approvalReceiptClock:clock,
+      interactionScheduling:(request:InteractionRequestRef)=>usesReceiptClock(request)?clock.scheduling:undefined} : {}),
     createRunId: () => {
       if (!rootIdentityAllocated) {rootIdentityAllocated = true; return rootRunId;}
       return `run_${randomUUID()}`;
@@ -492,7 +619,7 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
     inputNotifications: {read: (runId, afterSequence) => commandActions.processes.readInputNotifications(runId, afterSequence)},
     contextProjection,
     operations: {
-      ...(input.executionStore ? {actionRecovery: {records: input.executionStore, attempts: null}} : {}),
+      ...(input.executionStore ? {actionRecovery: {records: input.executionStore, attempts: product.actions.attemptObservation}} : {}),
       catalog: product.actions.operationCatalog,
       bindings: product.actions.operationBindings,
       toolInputSemanticValidators: product.actions.toolInputSemanticValidators,
@@ -526,7 +653,8 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
     })]),
     now,
   });
-  const manager = createHostRunManager({ runner, now });
+  const manager = createHostRunManager({ runner, now, ...(humanReceipt && clock ?
+    {receiptTime:(request:InteractionRequestRef)=>usesReceiptClock(request)?clock.now():now()} : {}) });
   let admitted: import("@agent-anything/host/run").HostRunAdmission<HelarcAgentOutput> | null = null;
   const conversationHandoff = input.recoveryAdmission ? input.recoveryAdmission.conversationHandoff : (input.conversationSourceRunId ? {
     ...await input.executionStore.prepareConversationHandoff(input.conversationSourceRunId, input.sessionId),
@@ -655,7 +783,8 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
 
   const wrap = (hostActiveRun: HostActiveRun<HelarcAgentOutput>): HelarcHostRunComposition => {
     const activeRun = createHelarcHostActiveRun(hostActiveRun, product.getProductProjection,
-      product.subscribeProductProjection, product.getResponsePreviews, product.subscribeResponsePreviews, commandActions.processes);
+      product.subscribeProductProjection, product.getResponsePreviews, product.subscribeResponsePreviews, commandActions.processes,
+      replyPrincipal,input.humanReplyAccess);
     return Object.freeze({activeRun, result: activeRun.wait().then(async(outcome): Promise<HelarcHostRunResult> => {await product.flushPresentation();return ({
       kind: "run_result", productRunId: input.productRunId, harnessRunId: outcome.runId, runResult: outcome.runResult,
       terminal: outcome.terminal, product: product.projectResult(outcome.runResult, enforcement),
@@ -717,6 +846,7 @@ async function prepareHostRun(input: HostRunInput): Promise<PreparedHelarcHostRu
         for (const item of member.head.state.items) product.recordTranscript(createRunTranscriptRecord(item));
       }
       await product.flushPresentation();
+      if(intent==="continue"&&reportPublisher)await input.executionStore.deliverPendingReportPurposes(rootRunId);
       activities.activate(intent);
       const host = await manager.recover({sessionId: input.sessionId, runId: rootRunId, taskId: input.task.id,
         startedAt: saved.commit.checkpoint.input.startedAt, enforcement,
@@ -742,6 +872,8 @@ function sameBinding(a: unknown, b: unknown): boolean {
 function rebindConfiguration(saved: RetainedRunConfig, trusted: RunConfig): RunConfig {
   const reviewer = trusted.permissions.reviewer;
   if (saved.permissions.reviewer?.kind !== reviewer?.kind ||
+      saved.permissions.reviewer?.kind === "user" && reviewer?.kind === "user" &&
+        !sameBinding(saved.permissions.reviewer.receiptBinding ?? null, reviewer.receiptBinding ?? null) ||
       saved.permissions.reviewer?.kind === "auto_review" && (reviewer?.kind !== "auto_review" || saved.permissions.reviewer.bindingId !== reviewer.bindingId)) {
     throw new Error("Original approval reviewer is unavailable.");
   }
@@ -760,6 +892,8 @@ function createHelarcHostActiveRun(
   getResponsePreviews: HelarcHostActiveRun["getResponsePreviews"],
   subscribeResponsePreviews: HelarcHostActiveRun["subscribeResponsePreviews"],
   processes: import("@agent-anything/helarc-local-environment/command").RunProcessManager,
+  replyPrincipal: string|undefined,
+  access: PrepareHelarcHostRunInput["humanReplyAccess"],
 ): HelarcHostActiveRun {
   return Object.freeze({
     sessionId: host.sessionId,
@@ -767,8 +901,7 @@ function createHelarcHostActiveRun(
     getProjection: () => host.getProjection(),
     subscribe: (listener: Parameters<HostActiveRun["subscribe"]>[0]) =>
       host.subscribe(listener),
-    submitInteraction: (input: Parameters<HostActiveRun["submitInteraction"]>[0]) =>
-      host.submitInteraction(input),
+    submitInteraction:(input:Parameters<HostActiveRun["submitInteraction"]>[0])=>submitHelarcActiveReply(host,replyPrincipal,access,input),
     steer: (input: Parameters<HostActiveRun["steer"]>[0]) => host.steer(input),
     cancelDescendant: (input: Parameters<HostActiveRun["cancelDescendant"]>[0]) => host.cancelDescendant(input),
     resumeDescendant: (input: Parameters<HostActiveRun["resumeDescendant"]>[0]) =>

@@ -17,7 +17,7 @@ export function createHelarcExecutionHandoff(store: HelarcExecutionStore) {
       if (!request) return;
       const basis = {owner: "runtime", kind: "delegation_request", id: request.ref.id, revision: request.ref.revision};
       const acceptedAt = initial!.state.startedAt;
-      if (request.continuation) {
+      if (request.continuation && request.task.metadata.reportPublisher===undefined) {
         const continuation = request.continuation;
         const source = await store.readRunCommit(`${continuation.sourceChild.id}:commit:0`);
         const previous = source?.admission?.delegationRequest;
@@ -97,6 +97,7 @@ export function createHelarcExecutionHandoff(store: HelarcExecutionStore) {
         request.ref.revision !== result.request.revision || request.origin.parent.run.id !== recipientRunId) {
       throw new OperationCommitError("helarc.execution-handoff", result.ref.id);
     }
+    if(request.task.metadata.reportPublisher!==undefined)return {references:[],next:null};
     const basis = {owner: "agent-runtime", kind: "delegation_result", ...result.ref};
     await commit({id: transferId(recipientRunId, sourceRunId, basis), sourceRunId, recipientRunId,
       scope: {kind: "public_run"}, basis, acceptedAt: result.createdAt});

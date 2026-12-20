@@ -50,6 +50,56 @@ export interface HelarcClarificationResult {
   readonly answers: readonly HelarcClarificationAnswer[];
 }
 
+export interface HelarcRegisterableQuestion extends HelarcClarificationRequest {
+  readonly return_when: "answered" | "registered";
+}
+
+type QuestionClosed = {readonly status:"closed"; readonly request_ref:string; readonly reason:string};
+type QuestionAnswered = HelarcClarificationResult & {readonly status:"answered"};
+export type HelarcQuestionResult =
+  | QuestionAnswered | QuestionClosed | {readonly status:"registered"; readonly request_ref:string};
+export type HelarcAwaitAnswerResult =
+  | QuestionAnswered | QuestionClosed | {readonly status:"previously_delivered"; readonly request_ref:string; readonly source_ref:string};
+
+/** Interpret only after the original Tool revision has been resolved; legacy input has no default mode. */
+export function snapshotHelarcRegisterableQuestion(candidate: unknown): HelarcRegisterableQuestion {
+  const fields = exactRecord(candidate,["questions","return_when"],"Registerable question");
+  if(fields.return_when!=="answered" && fields.return_when!=="registered") throw new TypeError("Explicit question return mode required.");
+  return Object.freeze({...snapshotClarificationRequest({questions:fields.questions}),return_when:fields.return_when});
+}
+
+export function snapshotHelarcAwaitAnswerInput(candidate: unknown): {readonly request_ref:string} {
+  const fields=exactRecord(candidate,["request_ref"],"Await existing answer");
+  return Object.freeze({request_ref:boundedText(fields.request_ref,1024,"request_ref")});
+}
+
+/** Structural check at settlement. Issuing a receipt or disclosing an answer still requires the owning facts. */
+export function snapshotHelarcQuestionResult(candidate:unknown,mode:HelarcRegisterableQuestion["return_when"],questions:HelarcClarificationRequest):HelarcQuestionResult;
+export function snapshotHelarcQuestionResult(candidate:unknown,mode:"await",questions:HelarcClarificationRequest):HelarcAwaitAnswerResult;
+export function snapshotHelarcQuestionResult(candidate:unknown,mode:HelarcRegisterableQuestion["return_when"]|"await",questions:HelarcClarificationRequest):HelarcQuestionResult|HelarcAwaitAnswerResult {
+  const path="Clarification result";
+  const fields=exactRecord(candidate,["status","request_ref","answers","reason","source_ref"],path);
+  const request_ref=boundedText(fields.request_ref,1024,"request_ref");
+  if(fields.status==="closed"){
+    exactRecord(fields,["status","request_ref","reason"],path);
+    return Object.freeze({status:"closed",request_ref,reason:boundedText(fields.reason,256,"reason")});
+  }
+  if(fields.status==="registered" && mode==="registered"){
+    exactRecord(fields,["status","request_ref"],path);
+    return Object.freeze({status:"registered",request_ref});
+  }
+  if(fields.status==="previously_delivered" && mode==="await"){
+    exactRecord(fields,["status","request_ref","source_ref"],path);
+    return Object.freeze({status:"previously_delivered",request_ref,source_ref:boundedText(fields.source_ref,1024,"source_ref")});
+  }
+  if(fields.status==="answered" && (mode==="answered"||mode==="await")){
+    exactRecord(fields,["status","request_ref","answers"],path);
+    const {answers}=validateAnswersAgainstQuestions(snapshotClarificationSubmission({answers:fields.answers}),questions);
+    return Object.freeze({status:"answered",request_ref,answers});
+  }
+  throw new TypeError("Clarification result does not fulfill the bound call mode.");
+}
+
 export interface HelarcClarificationContribution {
   readonly protocol: InteractionProtocolRegistration<
     "clarification",
@@ -74,6 +124,14 @@ export function createHelarcClarificationContribution(
     HelarcClarificationResult
   > = Object.freeze({
     ref: HELARC_CLARIFICATION_PROTOCOL,
+    originalAnswerBytes(submission:unknown,applied:HelarcClarificationResult){
+      const original=snapshotClarificationSubmission(submission).answers;
+      if(original.length!==1||applied.answers.length!==1)return null;
+      const [s]=original,[a]=applied.answers;
+      if(!a||!s||a.question_id!==s.question_id||a.selected_labels.length||s.selected_labels.length||
+        typeof s.text!=="string"||a.text!==s.text)return null;
+      return new TextEncoder().encode(s.text);
+    },
     createRequest(input: InteractionCreateInput<HelarcClarificationRequest, HelarcClarificationRequest>) {
       const subject = snapshotClarificationRequest(input.subject);
       const presentation = snapshotClarificationRequest(input.presentation);

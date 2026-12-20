@@ -33,6 +33,36 @@ const requestRef = {
 } as const;
 
 describe("Interaction contracts", () => {
+  it("keeps distinct qualified protocol identities even when their components contain delimiters", () => {
+    const a={...ref, owner:"permission:local",kind:"approval"}, b={...ref,owner:"permission",kind:"local:approval"};
+    const registry=createInteractionProtocolRegistrySnapshot("separate", [a,b].map(r=>({ref:r,protocol:{...protocol,ref:r}})));
+    expect(registry.find(a)?.ref).toEqual(a); expect(registry.find(b)?.ref).toEqual(b);
+  });
+
+  it("preserves original receipt terms without assigning current rules to a legacy request", () => {
+    const request={ref:requestRef,subject:null,presentation:null,correlation:{kind:"owner_operation" as const,
+      owner:"permission",operationId:"grant",operationRevision:"1"}, parentRunAction:null,
+      createdAt:"2026-08-12T00:00:00Z",expiresAt:"2026-08-12T01:00:00Z"};
+    const copy=(v:null)=>v;
+    expect(snapshotInteractionRequest(request,copy,copy)).not.toHaveProperty("receiptTerms");
+    const receiptTerms={answers:"single" as const,deadline:{kind:"trusted_receipt_before" as const,clockId:"trusted-host"}};
+    const saved=snapshotInteractionRequest({...request,receiptTerms},copy,copy);
+    expect(saved.receiptTerms).toEqual(receiptTerms);
+    expect(()=>snapshotInteractionRequest({...saved,expiresAt:null},copy,copy)).toThrow(/cutoff/);
+    expect(()=>snapshotInteractionRequest({...request,receiptTerms:{...receiptTerms,deadline:{kind:"none"}}},copy,copy)).toThrow(/cutoff/);
+  });
+  it("preserves the original issuer relation without inventing a successor for old requests", () => {
+    const request={ref:{...requestRef,requestVersion:2},subject:null,presentation:null,correlation:{kind:"owner_operation" as const,
+      owner:"permission",operationId:"grant",operationRevision:"1"},parentRunAction:null,
+      createdAt:"2026-08-12T00:00:00Z",expiresAt:null};
+    const origin={previous:requestRef,reason:"ambiguous",decision:{...requestRef.subject,kind:"clarification_decision"}};
+    const copy=(x:null)=>x;
+    expect(snapshotInteractionRequest(request,copy,copy)).not.toHaveProperty("succession");
+    const accepted=snapshotInteractionRequest({...request,succession:origin},copy,copy);
+    expect(accepted.succession).toEqual(origin);expect(accepted.succession?.previous).not.toBe(requestRef);
+    expect(()=>snapshotInteractionRequest({...accepted,ref:requestRef},copy,copy)).toThrow(/version/);
+    expect(()=>snapshotInteractionRequest({...request,succession:{...origin,reason:""}},copy,copy)).toThrow();
+  });
   it("captures an immutable fail-closed protocol registry", () => {
     const snapshot = createInteractionProtocolRegistrySnapshot("registry-1", [{ ref, protocol }]);
     expect(Object.isFrozen(snapshot.protocols)).toBe(true);

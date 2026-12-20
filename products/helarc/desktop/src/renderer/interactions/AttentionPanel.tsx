@@ -82,7 +82,6 @@ export function AttentionPanel({
           <div key={identity(request)} hidden={request !== selectedRequest}>
             <RequestForm
               request={request}
-              rootRunId={run.harnessRunId}
               onSnapshot={onSnapshot}
             />
           </div>
@@ -94,37 +93,46 @@ export function AttentionPanel({
 
 function RequestForm({
   request,
-  rootRunId,
   onSnapshot,
 }: {
   request: HelarcPendingInteractionSnapshot;
-  rootRunId: string;
   onSnapshot: (snapshot: HelarcMainSnapshot) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [received,setReceived]=useState(false);
   const [error, setError] = useState<string | null>(null);
+  const uncertain = useRef<{id:string;payload:unknown}|null>(null);
   async function submit(payload: (id: string) => unknown) {
-    if (busy || !requiresUserInput(request)) return;
+    if (busy || received || !requiresUserInput(request)) return;
     setBusy(true);
     setError(null);
-    const id = crypto.randomUUID();
+    const id = uncertain.current?.id ?? crypto.randomUUID();
+    const contents=payload(id);
+    const original={runId:request.runId,request:request.request,submissionId:id};
     try {
+      if(uncertain.current){
+        const read=await window.helarc.readOriginalReply(original);
+        if(read.status==="recorded"){uncertain.current=null;setReceived(true);return;}
+        if(JSON.stringify(uncertain.current.payload)!==JSON.stringify(contents)){
+          setError("The previous response is unconfirmed. Retry with the original response.");return;
+        }
+      }
+      uncertain.current={id,payload:contents};
       const result = await window.helarc.submitInteraction({
+        ...original,
         commandId: `interaction-${id}`,
-        submissionId: id,
-        runId: rootRunId,
-        request: request.request,
-        payload: payload(id),
+        payload: contents,
       });
       onSnapshot(result.snapshot);
-      if (result.receipt.status === "rejected") setError(result.receipt.code);
-      else if (
-        result.receipt.kind === "interaction.submit" &&
-        result.receipt.result.status === "rejected"
-      )
-        setError(result.receipt.result.code);
+      if(result.receipt.status==="unconfirmed"){
+        const found=await window.helarc.readOriginalReply(original);
+        if(found.status!=="recorded"){setError("Receipt not confirmed.");return;}
+      }else if(result.receipt.status==="not_available"){setError("This request is not available.");return;}
+      if(result.receipt.status==="rejected")setError(result.receipt.code);
+      else setReceived(true);
+      uncertain.current=null;
     } catch {
-      setError("Submission could not be delivered.");
+      setError("Receipt not confirmed.");
     } finally {
       setBusy(false);
     }
@@ -133,7 +141,7 @@ function RequestForm({
     <section className="wb-request">
       <header>
         <span>
-          {request.phase === "submitted_for_resolution" ? "Response submitted"
+          {received || request.phase === "submitted_for_resolution" ? "Response submitted"
             : request.family === "approval" ? "Approval needed" : request.family === "clarification" ? "Question" : "Interaction unavailable"}
         </span>
 
@@ -146,7 +154,7 @@ function RequestForm({
       {request.family === "approval" ? (
         <ApprovalPromptPanel
           approval={request}
-          isBusy={busy}
+          isBusy={busy||received}
           submissionError={error}
           onSubmit={(option) =>
             void submit((id) => ({
@@ -169,7 +177,7 @@ function RequestForm({
       ) : request.family === "clarification" ? (
         <ClarificationPromptPanel
           clarification={request}
-          isBusy={busy}
+          isBusy={busy||received}
           submissionError={error}
           onSubmit={(answers) => void submit(() => ({ answers }))}
         />

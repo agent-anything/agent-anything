@@ -1,3 +1,4 @@
+import {freezeNativeInputUse} from "./HelarcNativeInputUse.js";
 import {modelInputValueDigest as digest,assessInputCapacity} from "@agent-anything/model-interaction/input";
 import type {MaterialHold,MaterialAccessAdmission} from "@agent-anything/context/custody";
 import type {RepresentationJudgment} from "@agent-anything/context/representation";
@@ -40,7 +41,7 @@ export async function prepareHelarcResponsesInRequestReception(i:{readonly origi
     const index=Number(position[1])+oldPrefix-newPrefix;
     return index<0?[]:[{...p,position:`/input/${index}`}];
   });
-  const unbound:HelarcRetainedNativeInput={...native,manifest,...realized,...resultPresentations?{resultPresentations}:{}};
+  const unbound:HelarcRetainedNativeInput=freezeNativeInputUse({...native,manifest,...realized,...resultPresentations?{resultPresentations}:{}});
   const admissions=original.proposal.parts.filter(p=>p.owner==="material_custody"&&p.kind==="admit_access").map((p,index)=>{
     const a=p.proposal as MaterialAccessAdmission,hold=inputHolds.find(h=>h.id===mapped.get(a.hold.id));
     if(!hold)throw new TypeError("in_request_material_admission_unmapped");

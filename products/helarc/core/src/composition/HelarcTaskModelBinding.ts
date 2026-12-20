@@ -35,7 +35,7 @@ export interface HelarcNativeTaskModelBinding {
   readonly controller: HelarcControllerProtocolComposition;
   readonly environment: (runId: string) => Parameters<typeof buildHelarcProviderRequest>[3];
   readonly materials: ContextMaterialAccessPort | undefined;
-  readonly requestBound: (runId: string, requestId: string, catalog: HelarcModelCallableCatalog) => void;
+  readonly requestBound: (runId: string, requestId: string, catalog: Pick<HelarcModelCallableCatalog,"bindings">) => void;
 }
 export type HelarcNativeTaskExecutionFactory = (binding: HelarcNativeTaskModelBinding) =>
   (HelarcTaskExecutionComposition & {readonly compositions: readonly import("@agent-anything/model-interaction/protocol").ModelAgentCompositionBinding[]}) |

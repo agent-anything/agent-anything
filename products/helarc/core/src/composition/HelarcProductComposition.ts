@@ -112,6 +112,7 @@ export interface CreateHelarcProductCompositionInput {
   readonly instructionSettings?: HelarcInstructionSettings;
   readonly codeSource: CodeSourcePort;
   readonly fileActions: HelarcFileActionContribution;
+  readonly directActions?:(admittedAt:string)=>readonly import("./HelarcActionComposition.js").HelarcDirectActionContribution[];
   readonly commandActions: HelarcCommandActionContribution;
   readonly now?: () => string;
 }
@@ -195,7 +196,8 @@ async function composeProduct(input: CreateHelarcProductCompositionInput | Creat
     (instructionSettings ?? createDefaultHelarcInstructionSettings()).stop,
     "nativeModel" in input ? undefined : input.stopExecution,
   );
-  const executionCallables = new Map<string, import("../controller/HelarcModelCallableCatalog.js").HelarcModelCallableCatalog>();
+  const executionCallables = new Map<string, Pick<import("../controller/HelarcModelCallableCatalog.js").HelarcModelCallableCatalog,"bindings">>();
+  const directActions=input.directActions?.(admittedAt)??[];
   const actions = createHelarcActionComposition({
     contextMaterials: input.contextMaterials,
     executionEvidence: input.executionEvidence,
@@ -211,6 +213,7 @@ async function composeProduct(input: CreateHelarcProductCompositionInput | Creat
     },
     admittedAt,
     file: input.fileActions,
+    direct: directActions,
     command: input.commandActions,
     semanticTools: Object.freeze([clarification.tool, ...descendant.tools]),
   });
@@ -221,6 +224,7 @@ async function composeProduct(input: CreateHelarcProductCompositionInput | Creat
     toolSelectionRevision: actions.toolSelection.revision,
     tools: actions.toolSelection.tools.map(({ registration }) => registration),
     shellRuntime: input.commandActions.shellRuntime,
+    additionalToolGuidance:directActions.map(d=>d.guidance),
   });
   const rootToolGuidanceBinding = controllerProtocol.bindRun(input.runId);
   if (!("nativeModel" in input)) assertHelarcProviderCompatibility(input.provider, input.providerProfile);
@@ -275,7 +279,7 @@ async function composeProduct(input: CreateHelarcProductCompositionInput | Creat
   const taskRules = {
     agents: [agent, delegatedAgent], protocol: controllerProtocol, materials: input.contextMaterials,
     environment: (runId: string) => ({shell: input.commandActions.shellRuntime, cwd: input.commandActions.shellSession?.(runId).canonicalPath ?? null}),
-    requestBound(runId: string, requestId: string, catalog: import("../controller/HelarcModelCallableCatalog.js").HelarcModelCallableCatalog) {
+    requestBound(runId: string, requestId: string, catalog: Pick<import("../controller/HelarcModelCallableCatalog.js").HelarcModelCallableCatalog,"bindings">) {
       executionCallables.set(runId, catalog);
       previews.bindRequest(runId, requestId, catalog);
     },

@@ -13,12 +13,16 @@ import type { RunInputNotificationCheckpoint } from "./RunInputNotifications.js"
 import type { DelegationRequest, DelegationResult, DescendantContinuationTargetProjection } from "../delegation/index.js";
 import type { DescendantContinuationCorrelation } from "@agent-anything/agent-core/delegation";
 
+/** Parent-side locator only. The historical messages stay with the original Child. */
+export interface ChildHistoryLocator {
+  readonly location:"original_child";readonly sourceRunId:string;readonly sourceRevision:string;readonly digest:string;
+}
 export interface RetainedDescendantContinuation {
   readonly correlation: DescendantContinuationCorrelation;
   readonly projection: DescendantContinuationTargetProjection;
   readonly sourceRequest: DelegationRequest;
   readonly sourceResult: DelegationResult;
-  readonly modelInteractionSeed: TaskInteractionSeed;
+  readonly modelInteractionSeed: TaskInteractionSeed|ChildHistoryLocator;
   readonly status: "available" | "starting" | "consumed";
 }
 
@@ -101,6 +105,7 @@ export interface RunCommit {
     readonly lineage: import("@agent-anything/agent-core/run-tree").RunLineage;
     readonly rootTask: import("@agent-anything/agent-core/task").AgentTask;
     readonly rootConfig: RetainedRunConfig;
+    readonly reportReception?:import("../delegation/index.js").ReportReception;
     readonly delegationRequest: import("../delegation/index.js").DelegationRequest | null;
     readonly delegationContextMaterials: readonly import("../delegation/index.js").DelegationContextMaterial[];
   };

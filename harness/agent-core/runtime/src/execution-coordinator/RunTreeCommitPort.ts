@@ -127,6 +127,8 @@ function validateRetainedTree(
     return;
   }
   const before = previous.checkpoint;
+  const priorWork=before.workArrangements??[],work=checkpoint.workArrangements??[];
+  if(priorWork.length>work.length || priorWork.some((entry,i)=>!same(entry,work[i])))invalid("retained work arrangements");
   if (!same(before.input, checkpoint.input) || checkpoint.revision < before.revision ||
       checkpoint.cancellationRequestCount < before.cancellationRequestCount) invalid("original tree facts");
   if (checkpoint.revision === before.revision && !same(before, checkpoint)) invalid("projection revision");

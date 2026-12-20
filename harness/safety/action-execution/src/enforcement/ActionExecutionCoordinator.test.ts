@@ -201,6 +201,23 @@ describe("ActionExecutionCoordinator", () => {
     expect(records.settlement).toMatchObject({sandbox: null, reconciliation: {status: "unknown"}});
   });
 
+  it("retains a confirmed effect independently from a missing sandbox outcome and never re-observes settled work",async()=>{
+    const f=createFixture(),r=recoveryRecords(),c=new ActionExecutionCoordinator({...f.dependencies,records:r.port});
+    await c.execute(f.request);r.setSettlement(null);r.setResults([]);f.order.length=0;
+    const {attempt}= (await r.reader.readAction()).attempts[0]!.intent.request;
+    const original={status:"observed_effect" as const,attempt,code:"original_receipt_unavailable",evidenceRefs:["original-registration"]};
+    for(const invalid of [{...original,attempt:{...attempt,id:"someone-else"}},{...original,evidenceRefs:[]}]){
+      await expect(c.recover(f.request,{records:r.reader,attempts:{reconcile:async()=>invalid}})).rejects.toBeInstanceOf(ActionRecoveryError);
+      expect((await r.reader.readAction()).settlement).toBeNull();
+    }
+    const result=await c.recover(f.request,{records:r.reader,attempts:{reconcile:async()=>original}});
+    expect(result).toMatchObject({settlement:{effectCertainty:"confirmed",completionExtent:"unknown",reconciliationRequired:true}});
+    const state=await r.reader.readAction();expect(state.attempts[0]!.result).toBeNull();
+    expect(state.settlement).toMatchObject({sandbox:null,reconciliation:{status:"observed_effect",evidenceRefs:original.evidenceRefs}});
+    expect(await c.recover(f.request,{records:r.reader,attempts:{async reconcile(){throw Error("must not observe twice");}}})).toEqual(result);
+    expect(f.order).toEqual(["adapter.settle","adapter.settle"]);
+  });
+
   it("uses correlated external evidence and retains it before semantic reconstruction", async () => {
     const fixture = createFixture();
     const retained = recoveryRecords();

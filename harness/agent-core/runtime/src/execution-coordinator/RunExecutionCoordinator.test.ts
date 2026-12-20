@@ -92,6 +92,9 @@ import {
   type OperationActionAdapter,
 } from "@agent-anything/action-execution/registration";
 import type { PhysicalAttemptOutcome } from "@agent-anything/action-execution/execution";
+import type { ActionExecutorContext } from "@agent-anything/action-execution/execution";
+import type { PreparedActionInvocation } from "@agent-anything/canonical-action/subject";
+import {openRegistrationPeer, type RegistrationEvidence} from "@agent-anything/test-support/registration-peer";
 import { createSandboxExecutionGateway } from "@agent-anything/action-execution/sandbox";
 import type { ActionExecutionNotification } from "@agent-anything/action-execution/enforcement";
 import { createAllowAllActionPolicyPort } from "@agent-anything/governance/policy";
@@ -2612,6 +2615,42 @@ describe("Runner semantic integration", () => {
   });
 
 
+  it("does not forward a scoped human reply to an unrelated active sibling",async()=>{
+    const agent=createAgent("child","1","Child"),interaction=testInteractionProtocol(),release=deferred<void>();
+    const operations=createOperationFixture([],[],{delegation:createTestDelegation(agent)});
+    const tools=createSemanticToolSelection(operations,"Agent",{kind:"descendant_agent",
+      agent:{id:agent.id,revision:agent.revision},revision:"descendant-binding-1"});
+    let started=false,asked=false;
+    const controller:TaskDecisionActivity<TestOutput>={
+      resourceMetering:{modelInputTokens:"not_applicable",modelOutputTokens:"not_applicable",costUnits:"not_applicable"},
+      async next(input){
+        if(input.runId==="run_001" && !started){started=true;
+          return advance(["A","B"].map(prompt=>toolCandidate("Agent",{prompt},input.toolExposure.controllerRequestId)),["call-a","call-b"]);
+        }
+        if(input.runId==="run_002")await release.promise;
+        if(input.runId==="run_003" && !asked){asked=true;return advance([interactionCandidate("run")],"question-b");}
+        return complete("Done","final-"+input.runId);
+      }
+    };
+    const handle=createRunner(controller,operations,{interactions:interaction.registry}).start(createAgent(),createRunInput(),createRunConfig(operations,{tools}));
+    const deliveries=vi.spyOn(ActiveRunHandle.prototype,"submitInteraction");
+    try{
+      const {envelope}=await waitForPendingInteraction(handle);
+      const submission={request:envelope.request,submissionId:"private-b",contentDigest:"answer-b",payload:{accepted:true},receivedAt:NOW};
+      const send=(ownerRunId:string)=>handle.submitInteraction({...submission,origin:{actorId:"user",threadId:"thread",ownerRunId}});
+      expect(await send("another-tree")).toMatchObject({status:"rejected",receipt:null});
+      expect(deliveries.mock.contexts.map(c=>c.runId)).toEqual(["run_001"]);
+      deliveries.mockClear();
+      expect(await send("run_003")).toMatchObject({status:"accepted_for_resolution"});
+      expect(deliveries.mock.contexts.map(c=>c.runId)).toEqual(["run_001","run_003"]);
+      release.resolve();
+      expect((await handle.wait()).status).toBe("completed");
+    }finally{
+      deliveries.mockRestore();release.resolve();
+      if(!handle.getResult()){await handle.cancel({origin:"user",reasonCode:"test_cleanup"});await handle.wait();}
+    }
+  });
+
   it("launches contiguous Agent calls as concurrent siblings and commits Parent outcomes in candidate order", async () => {
     const childAgent = createAgent("agent_child", "1", "Child Agent");
     const enteredChildren: string[] = [];
@@ -4941,6 +4980,107 @@ describe("Runner semantic integration", () => {
     expect(controller.calls).toHaveLength(4);
   });
 
+  it.each(["user","auto_review","reroute"] as const)("observes a network registration only after dispatch acknowledgement (%s)", async reviewer => {
+    const peer = await openRegistrationPeer(":memory:");
+    try {
+      const target = new URL("/registrations/work-1", peer.origin);
+      const operation = operationRef("register-work");
+      const action = createDirectActionExecutionFixture(operation, undefined, {
+        category: "networkAccess", environmentId: "test-local", applicabilityKeys: [], reason: "Register work.",
+        payload: {host: target.hostname, port: Number(target.port), protocol: "http", actionSummary: "Register work"},
+        decisionOptions: [{id: "accept.action", kind: "accept", scope: "action", label: "Approve once",
+          description: null, trustedProposalRef: null, metadata: {}}],
+        trustedProposals: [], deadlineAt: "2026-08-13T00:01:00.000Z", metadata: {},
+      }, target);
+      const before: RegistrationEvidence[] = [];
+      const intents: {work: string; action: string; attempt: string}[] = [];
+      const grants: string[] = [];
+      const records = action.dependencies.records;
+      const operations = createOperationFixture([operationSpec(operation, "direct", {
+        requestOrigins: ["controller_protocol"], actionAdapterId: action.adapterId,
+      })], [], {actionExecution: {...action.dependencies, records: {...records,
+        async recordPreEffect(input) {
+          if (input.permission.status === "authorized" && input.permission.actionCoverageId !== null) {
+            grants.push(input.permission.subject.action.id);
+          }
+          return records.recordPreEffect(input);
+        },
+        async recordDispatchIntent(input) {
+          const attempt = input.request.attempt;
+          intents.push({work: "work-1", action: attempt.action.id, attempt: attempt.id});
+          before.push(peer.inspect());
+          return records.recordDispatchIntent(input);
+        },
+      }}});
+      const controller = new ScriptedController([
+        () => advance([operationCandidate(operation, {})], "register"),
+        () => complete("Registration reviewed", "done"),
+      ]);
+      const config = createRunConfig(operations, {actionExecution: createDirectActionExecutionConfig()});
+      const review = vi.fn(async (input: import("@agent-anything/permission").ApprovalReviewInput) => ({
+        status: "decided" as const, submission: {submissionId: "approved", runId: input.request.runId,
+          requestId: input.request.id, pendingVersion: input.pendingVersion, optionId: "accept.action",
+          grantedPermissions: null, reason: null}, rationale: null,
+      }));
+      const tree=createTreeCommitFixture();
+      const handle = createRunner(controller, operations,{runTreeCommits:tree.port,assessWorkReplacement:(runId,p)=>({
+        basis:[p.replacement],successors:[{run:{id:runId},id:"local-check",revision:"1"}],remaining:[],
+      })}).start(createAgent(), createRunInput(), {
+        ...config, permissions: {...config.permissions, approvalPolicy: "on-request", reviewer: reviewer !== "auto_review" ? {
+          kind: "user", bindingId: "human-peer-test",
+          receiptBinding:{revision:"2",clockId:"controlled-test-clock"},
+          descriptor: {id: "human-peer-test", kind: "user", displayName: "User", source: "test", metadata: {}},
+        } : {
+          kind: "auto_review", bindingId: "peer-test", reviewTimeoutMs: 1000,
+          descriptor: {id: "peer-test", kind: "auto_review", displayName: "Test reviewer", source: "test", metadata: {}},
+          reviewer: {review},
+        }},
+      });
+      if (reviewer !== "auto_review") {
+        const {envelope} = await waitForPendingInteraction(handle);
+        expect(envelope.presentation).toMatchObject({category: "networkAccess", decisionOptions: [{id:"accept.action"}]});
+        expect(intents).toHaveLength(0);
+        expect(peer.inspect()).toEqual({exchanges: [], registrations: [], unattributed: 0});
+        const form = envelope.presentation as import("@agent-anything/permission").ApprovalReviewInput["request"];
+        if(reviewer==="reroute"){
+          const original=(await tree.port.readRunTree(handle.runId))!.members[0]!.head.control.interactions.records[0]!.origin!;
+          const evidence={owner:"task",kind:"verified-local-result",id:"local-report",revision:"1"};
+          const p={ref:{...evidence,kind:"proposal"},replace:[original.work] as const,preserve:[],replacement:evidence,evidence:[evidence],constraints:[]};
+          const decision=await handle.workChanges!.propose(p);
+          expect(decision.kind).toBe("accepted");expect(await handle.workChanges!.readChange(p.ref)).toEqual(decision);
+        }
+        const option = form.decisionOptions.find(choice => choice.kind === "accept" && choice.scope === "action");
+        expect(option).toBeDefined();
+        const receipt = await handle.submitInteraction({request:envelope.request, submissionId:"user-reply",
+          receivedAt:NOW, contentDigest:"sha256:user-reply", payload:{submissionId:"user-reply",runId:form.runId,
+            requestId:form.id,pendingVersion:envelope.request.requestVersion,optionId:option!.id,grantedPermissions:null,reason:null}});
+        expect(receipt.status).toBe("accepted_for_resolution");
+      }
+      const result = await handle.wait();
+      if(reviewer==="reroute"){
+        expect(review).not.toHaveBeenCalled();expect(intents).toEqual([]);
+        expect(peer.inspect()).toEqual({exchanges:[],registrations:[],unattributed:0});
+        const entries=(await tree.port.readRunTree(handle.runId))!.commit.checkpoint.workArrangements!;
+        expect(entries.map(e=>e.kind)).toEqual(["entrusted","proposal","claim"]);
+        expect(entries.at(-1)).toMatchObject({result:{kind:"withheld"}});
+        const claim=entries.find(e=>e.kind==="claim")!;
+        expect(await handle.workChanges!.readClaim(claim.input)).toEqual(claim.result);
+        await expect(handle.workChanges!.readClaim({...claim.input,work:{...claim.input.work,run:{id:"another-run"}}})).rejects.toThrow("scope_invalid");
+        expect(handle.workChanges).not.toHaveProperty("claim");
+        expect(JSON.stringify(observations(result))).toContain("work_dispatch_withheld");
+        return;
+      }
+      expect(result.status).toBe("completed");
+      expect(review).toHaveBeenCalledTimes(reviewer === "user" ? 0 : 1);
+      expect(intents, JSON.stringify(observations(result))).toHaveLength(1);
+      expect(grants).toEqual([intents[0]!.action]);
+      expect(before).toEqual([{exchanges: [], registrations: [], unattributed: 0}]);
+      expect(peer.inspect()).toEqual({
+        exchanges: [{...intents[0], method: "POST"}], registrations: intents, unattributed: 0,
+      });
+    } finally { await peer.close(); }
+  });
+
   it.each([false, true])("projects bounded limit detail into operation and Tool results (tool=%s)", async throughTool => {
     const operation = operationRef("limit-detail-projection");
     const handler = internalHandler("limit-detail-projection", "code-workspace", {});
@@ -6459,6 +6599,7 @@ function createDirectActionExecutionFixture(
     payload: { passed: true },
   },
   approval: import("@agent-anything/permission/approval").ApprovalRequirementDraft | null = null,
+  registrationTarget?: URL,
 ) {
   const adapterDescriptor: ActionAdapterDescriptor = {
     id: `adapter.${operation.operation.name}`,
@@ -6478,7 +6619,7 @@ function createDirectActionExecutionFixture(
     binding: { operation, revision: "binding-1" },
     adapter: adapterDescriptor,
     executor: executorDescriptor,
-    effectFamilies: ["filesystem"],
+    effectFamilies: [registrationTarget ? "network" : "filesystem"],
     sandboxRequirementRevision: "sandbox-requirement-1",
     executionLifetime: "invocation",
     maxInvocationBytes: 64 * 1024,
@@ -6492,7 +6633,10 @@ function createDirectActionExecutionFixture(
         prepared: await createPreparedAction(resolved, context, {
           effectSet: {
             kind: "effects",
-            values: [{
+            values: registrationTarget ? [{
+              kind: "network", operation: "connect", endpoints: [{transport: "tcp",
+                host: registrationTarget.hostname, port: Number(registrationTarget.port), applicationProtocol: "http"}],
+            }] : [{
               kind: "file_system",
               operation: approval === null ? "read" : "write",
               targets: [{
@@ -6507,7 +6651,9 @@ function createDirectActionExecutionFixture(
           requestedAuthority: null,
           targetAssertions: [],
           approval,
-          safeSummary: {
+          safeSummary: registrationTarget ? {
+            kind: "network", headline: "Register work", endpointDisplay: registrationTarget.href,
+          } : {
             kind: "file_system",
             headline: "Validate workspace state",
             operations: [{
@@ -6520,10 +6666,10 @@ function createDirectActionExecutionFixture(
             contractVersion: "1",
             executorId: executorDescriptor.id,
             executorVersion: executorDescriptor.version,
-            payload: { target: "D:/workspace/README.md" },
+            payload: { target: registrationTarget?.href ?? "D:/workspace/README.md" },
           },
           replayBasis: "none",
-          semanticBasis: { operation: "verification-read" },
+          semanticBasis: { operation: registrationTarget ? "register-work" : "verification-read" },
         }),
       };
     },
@@ -6554,7 +6700,17 @@ function createDirectActionExecutionFixture(
       };
     },
   };
-  const execute = vi.fn(async () => physicalOutcome);
+  const execute = vi.fn(async (invocation: PreparedActionInvocation, context: ActionExecutorContext) => {
+    if (registrationTarget) {
+      const target = (invocation.payload as {target: string}).target;
+      if (target !== registrationTarget.href) throw new Error("Unexpected registration target");
+      const response = await fetch(target, {method: "POST", redirect: "error", headers: {
+        "x-action-id": context.attempt.action.id, "x-attempt-id": context.attempt.id,
+      }, signal: context.interruption.signal});
+      if (!response.ok) throw new Error(`Registration failed: ${response.status}`);
+    }
+    return physicalOutcome;
+  });
   const dependencies: NonNullable<RunOperationComposition["actionExecution"]> = {
     registrations,
     adapters: [{ adapter }],

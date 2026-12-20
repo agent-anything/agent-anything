@@ -33,6 +33,8 @@ interface ApprovalReviewerBindingBase {
 export type ApprovalReviewerBinding =
   | (ApprovalReviewerBindingBase & {
       readonly kind: "user";
+      /** Omitted on the legacy binding. The Host selects the clock, never the responder. */
+      readonly receiptBinding?: {readonly revision: "2"; readonly clockId: string};
       readonly descriptor: ApprovalReviewerDescriptor & { readonly kind: "user" };
     })
   | (ApprovalReviewerBindingBase & {
@@ -94,7 +96,7 @@ export function snapshotResolvedRunPermissionConfig(
   }
 
   const approvalPolicy = snapshotApprovalPolicy(input.permissions.approvalPolicy);
-  const reviewer = snapshotReviewerBinding(input.permissions.reviewer);
+  const reviewer = snapshotApprovalReviewerBinding(input.permissions.reviewer);
   const reviewCapable = isReviewCapablePolicy(approvalPolicy);
   if (reviewCapable !== (reviewer !== null)) {
     throw new TypeError(
@@ -197,7 +199,7 @@ export function deriveAuthorityCommitDeadline(input: {
     : input.runDeadlineAt;
 }
 
-function snapshotReviewerBinding(
+export function snapshotApprovalReviewerBinding(
   binding: ApprovalReviewerBinding | null,
 ): ApprovalReviewerBinding | null {
   if (binding === null) return null;
@@ -227,9 +229,16 @@ function snapshotReviewerBinding(
         "A user reviewer binding must receive decisions through Interaction transport.",
       );
     }
+    const receipt = binding.receiptBinding;
+    if (Object.hasOwn(binding, "receiptBinding") && (!receipt || receipt.revision !== "2" ||
+        typeof receipt.clockId !== "string" || !receipt.clockId.trim() || receipt.clockId.length > 256 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/.test(receipt.clockId) || Object.keys(receipt).some(k => k !== "revision" && k !== "clockId"))) {
+      throw new TypeError("Invalid original human approval receipt binding.");
+    }
     return Object.freeze({
       bindingId: binding.bindingId,
       kind: binding.kind,
+      ...(receipt ? {receiptBinding: Object.freeze({revision: receipt.revision, clockId: receipt.clockId})} : {}),
       descriptor: Object.freeze({
         ...descriptor,
         kind: "user" as const,
@@ -237,6 +246,7 @@ function snapshotReviewerBinding(
       }),
     });
   }
+  if ("receiptBinding" in binding) throw new TypeError("Automatic review cannot bind human receipt terms.");
   if (!binding.reviewer || typeof binding.reviewer.review !== "function") {
     throw new TypeError("An automatic reviewer binding must provide review().");
   }

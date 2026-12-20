@@ -50,6 +50,18 @@ export interface HelarcPhysicalActionContribution {
   readonly registrations: ActionRegistrationSnapshot;
   readonly adapters: readonly ActionAdapterImplementation[];
   readonly executors: readonly ActionExecutor[];
+  /** Read-only recovery of this contribution's original attempts, never a new dispatch. */
+  readonly observeAttempt?: import("@agent-anything/action-execution/enforcement").ActionAttemptReconciliationPort;
+}
+
+/** A trusted host composes the definition, binding and physical implementation together.
+ * A callable name from a provider or a setting is never such a contribution. */
+export interface HelarcDirectActionContribution extends HelarcPhysicalActionContribution {
+  readonly guidance:import("../tools/guidance/index.js").HelarcToolGuidanceSource;
+  readonly operation:import("@agent-anything/operation-catalog/catalog").RegisteredOperationDefinition;
+  readonly resolver:import("@agent-anything/operation-catalog/binding").OperationBindingResolverRegistration;
+  readonly contract:import("@agent-anything/operation-catalog/result").OperationResultContract;
+  readonly tool:ToolRegistrationInput;
 }
 
 export interface HelarcFileActionContribution extends HelarcPhysicalActionContribution {
@@ -84,6 +96,7 @@ export interface HelarcCommandActionContribution extends HelarcPhysicalActionCon
 }
 
 export interface CreateHelarcActionCompositionInput {
+  readonly direct?:readonly HelarcDirectActionContribution[];
   readonly contextMaterials?: ContextMaterialAccessPort;
   readonly executionEvidenceAccess?: import("@agent-anything/operation-catalog/evidence").ExecutionEvidenceAccessPort;
   readonly executionMaterials?: HelarcExecutionMaterialReader;
@@ -97,6 +110,7 @@ export interface CreateHelarcActionCompositionInput {
 }
 
 export interface HelarcActionComposition {
+  readonly attemptObservation: import("@agent-anything/action-execution/enforcement").ActionAttemptReconciliationPort | null;
   readonly resultPresenters: readonly import("@agent-anything/agent-runtime/execution-coordinator").ToolResultPresenter[];
   readonly resultContracts: OperationResultContracts;
   readonly toolInputSemanticValidators: readonly import("@agent-anything/tools/validation").ToolInputSemanticValidator[];
@@ -115,13 +129,21 @@ export function createHelarcActionComposition(
   input: CreateHelarcActionCompositionInput,
 ): HelarcActionComposition {
   const { command, operationCatalog, operationBindings, toolSelection, toolInputSemanticValidators, resultContracts, toolRegistrations } = createHelarcToolProfile(input);
-  const physical = [input.file, input.command];
+  const physical = [input.file, input.command, ...(input.direct ?? [])];
   const registrations = createActionRegistrationSnapshot(
     physical.flatMap((contribution) =>
       contribution.registrations.registrations.map(actionRegistrationInput)
     ),
   );
   assertActionRegistrationsBelongToCatalog(registrations, operationCatalog);
+  const observers=new Map<string,NonNullable<HelarcPhysicalActionContribution["observeAttempt"]>>();
+  for(const owner of physical)if(owner.observeAttempt)for(const registration of owner.registrations.registrations){
+    observers.set(registration.registrationFingerprint,owner.observeAttempt);
+  }
+  const attemptObservation:HelarcActionComposition["attemptObservation"]=observers.size?{async reconcile(original){
+    const owner=observers.get(original.preparation.registration.registrationFingerprint);
+    return owner?owner.reconcile(original):null;
+  }}:null;
   const operationAvailability = createOperationAvailability(operationCatalog, input.command);
   return Object.freeze({
     operationCatalog, operationBindings: createHelarcCompensationBindings({bindings: operationBindings,
@@ -131,7 +153,7 @@ export function createHelarcActionComposition(
       scope: Object.freeze({owner: "helarc-command", kind: "contribution", id: input.command.processManagerId, revision: "1"})}))),
     adapters: Object.freeze(physical.flatMap((contribution) => contribution.adapters)),
     executors: Object.freeze(physical.flatMap((contribution) => contribution.executors)),
-    operationAvailability,
+    operationAvailability,attemptObservation,
     internalHandlers: Object.freeze([...input.command.internalHandlers, ...createHelarcContextAccess(input.admittedAt, input.contextMaterials).map(value => value.handler), createHelarcExecutionDetailsHandler({records: input.executionEvidence,
       access: input.executionEvidenceAccess, materials: input.executionMaterials, collections: input.executionCollections, callable: input.executionCallable})]),
     composite: command.composite,
@@ -140,6 +162,7 @@ export function createHelarcActionComposition(
 
 /** Definitions only: resolving a Tool profile grants no execution authority. */
 export function createHelarcToolProfile(input: {
+  readonly direct?:readonly Pick<HelarcDirectActionContribution,"operation"|"resolver"|"contract"|"tool">[];
   readonly admittedAt: string;
   readonly file: Pick<HelarcFileActionContribution, "actionAdapterIds" | "limits">;
   readonly command: Pick<HelarcCommandActionContribution, "shellTool" | "shellActionAdapterId" | "taskStopActionAdapterId" | "inputContract">;
@@ -167,6 +190,7 @@ export function createHelarcToolProfile(input: {
     restoration.operation,
     ...file.operations,
     ...command.operations,
+    ...(input.direct??[]).map(d=>d.operation),
   ];
   const operationCatalog = createOperationDefinitionCatalog({
     id: "helarc.operations",
@@ -175,16 +199,18 @@ export function createHelarcToolProfile(input: {
   });
   const operationBindings = createOperationBindingResolverSnapshot(
     "helarc.operation-bindings.v1",
-    [...file.bindings, ...command.bindings, details.resolver, restoration.resolver, ...contextAccess.map(value => value.resolver)],
+    [...file.bindings, ...command.bindings, details.resolver, restoration.resolver, ...contextAccess.map(value => value.resolver),...(input.direct??[]).map(d=>d.resolver)],
   );
   const resultContracts = createOperationResultContracts(operationCatalog, [
     ...file.resultContracts, ...command.operations.map(commandResultContract), details.contract, restoration.contract, ...contextAccess.map(value => value.contract),
+    ...(input.direct??[]).map(d=>d.contract),
   ]);
   const toolRegistrations = createToolRegistrationSnapshot(
     operationCatalog,
     [
       ...file.tools,
       ...command.tools,
+      ...(input.direct??[]).map(d=>d.tool),
       ...input.semanticTools,
       details.tool,
       restoration.tool,

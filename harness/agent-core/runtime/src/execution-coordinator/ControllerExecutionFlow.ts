@@ -44,6 +44,7 @@ export function recordControllerPreparation<TOutput>(
         approvalPolicy: permissions.approvalPolicy,
         reviewer: reviewer === null ? null : {
           kind: reviewer.kind, bindingId: reviewer.bindingId, descriptor: reviewer.descriptor,
+          ...(reviewer.kind === "user" && reviewer.receiptBinding ? {receiptBinding: reviewer.receiptBinding} : {}),
           ...(reviewer.kind === "auto_review" ? {reviewTimeoutMs: reviewer.reviewTimeoutMs} : {}),
         },
         rules: permissions.rules, networkRules: permissions.networkRules,

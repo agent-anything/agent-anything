@@ -1,3 +1,4 @@
+import { interactionRequestKey as requestKey } from "../protocol/index.js";
 import {
   snapshotInteractionRequestRef,
   type InteractionRequestRef,
@@ -86,15 +87,20 @@ export class InteractionExecution {
       throw new TypeError("Interaction checkpoint lifecycle is inconsistent.");
     }
     const receiptIds = new Set<string>();
+    const acceptedSubmissions = new Set<string>();
     for (const receipt of receipts) {
       assertSameRequest(pending.request, receipt.request);
       if (receiptIds.has(receipt.receiptId)) throw new TypeError("Interaction checkpoint contains duplicate receipts.");
       receiptIds.add(receipt.receiptId);
+      if (receipt.status === "accepted_for_resolution") {
+        if (acceptedSubmissions.has(receipt.submissionId)) throw new TypeError("Interaction checkpoint repeats submission acceptance.");
+        acceptedSubmissions.add(receipt.submissionId);
+      }
     }
     for (const submission of submissions) {
       assertSameRequest(pending.request, submission.request);
       if (restored.submissions.has(submission.submissionId) ||
-          !receipts.some(receipt => receipt.submissionId === submission.submissionId && receipt.status === "accepted_for_resolution")) {
+          !acceptedSubmissions.has(submission.submissionId)) {
         throw new TypeError("Interaction checkpoint submission has no unique acceptance.");
       }
       restored.submissions.set(submission.submissionId, submission);
@@ -235,9 +241,6 @@ function assertSameRequest(expected: InteractionRequestRef, actual: InteractionR
   }
 }
 
-function requestKey(input: InteractionRequestRef): string {
-  return `${input.protocol.owner}:${input.protocol.kind}:${input.protocol.revision}:${input.id}:${input.requestVersion}:${input.subject.owner}:${input.subject.kind}:${input.subject.id}:${input.subject.revision}`;
-}
 
 function terminalKey(input: InteractionTerminalRecord): string {
   return JSON.stringify(input);

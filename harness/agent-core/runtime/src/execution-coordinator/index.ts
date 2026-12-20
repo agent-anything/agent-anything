@@ -45,10 +45,19 @@ export type {AgentExecutionExtensions} from "../decision/AgentExecutionExtension
 export { RunRecoveryError, retainedRunResult } from "./RunRecovery.js";
 export type { RunRecoveryBindings } from "./RunRecovery.js";
 export type { RunCommit, RunCommitPort, RunCommitReceipt, RunControlCheckpoint } from "./RunCommitPort.js";
+export type { WorkArrangementPort, WorkChangeProposal, WorkChangeDisposition, WorkDispatchClaim,
+  WorkDispatchDisposition,WorkWithdrawalRequest,WorkWithdrawalReceipt,WorkSendRightReceipt,WorkAttemptObservationRequest,WorkAttemptFinding,
+  WorkAttemptObservationReceipt,DelegatedWorkExecution } from "./WorkArrangementPort.js";
+export {snapshotWorkChangeProposal} from "./WorkArrangementPort.js";
+export type {WorkDependencyBasis,WorkDependencyPort,RegisteredWorkDependency,WorkDependencyQuery,WorkConditionFinding,WorkConditionObservation} from "./WorkDependencyPort.js";
+export type {InteractionReviewPort,InteractionReviewState,InteractionReviewOwner,InteractionReviewDecision,
+  InteractionReviewRoute,InteractionReviewRequest,AcceptedInteractionReview} from "./InteractionReviewPort.js";
 export { RunCommitError } from "./RunCommitPort.js";
+export type {InteractionScheduling, InteractionScheduleTarget} from "./InteractionScheduling.js";
 export type { RunTreeCommit, RunTreeCommitPort, RunTreeCommitReceipt, RunTreeRecoveryRecords, RetainedRunTreeMember } from "./RunTreeCommitPort.js";
 export { validateRunTreeCommit } from "./RunTreeCommitPort.js";
 export { RunTreeCommitWriter } from "./RunTreeCommitWriter.js";
+export { receiveDormantInteraction } from "./RunInteractionCoordinator.js";
 export type { RunTreeCommitDraft, PreparedRunTreeTransition } from "./RunTreeCommitWriter.js";
 export type { ToolResultPresenter } from "./ToolResultPresenter.js";
 export type { RunInputNotification, RunInputNotificationSource } from "./RunInputNotifications.js";
@@ -57,3 +66,4 @@ export type {RunResourceContribution,RunResourceContributionSource} from "./RunR
 export { RUN_LIFECYCLE_DESCRIPTION } from "./RunObserver.js";
 export type { RunExecutionObserver, RunExecutionObservation } from "./RunExecutionObserver.js";
 export { retainRunConfiguration, restoreRunConfiguration, type RetainedRunConfig } from "./RunConfigurationCheckpoint.js";
+export * from "./AnswerFirstDeliveryPort.js";

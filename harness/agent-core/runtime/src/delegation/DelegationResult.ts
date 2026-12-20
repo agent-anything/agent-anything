@@ -34,7 +34,8 @@ import {
 } from "./DelegationRequest.js";
 import {createDelegationNarrativeSource,snapshotDelegationNarrativeSource,verifyDelegationNarrativeSource,type DelegationNarrativeSource} from "./DelegationNarrativeSource.js";
 
-export type DelegationEffectStatus = "none" | "known" | "partial" | "unknown";
+import {retainReportPublication,reportAudience,originalSourceDisposition,type ClosedReportPurpose,type SourceReportDisposition,type ReportPublication} from "./DelegationReportDisclosure.js";
+export type DelegationEffectStatus = "none" | "known" | "partial" | "unknown" | "not_disclosed";
 
 export interface DelegationEffectSummary {
   readonly status: DelegationEffectStatus;
@@ -134,6 +135,7 @@ export interface DelegationNarrative {
 
 export interface DelegationResult {
   readonly schemaVersion: 2;
+  readonly publication?:ReportPublication;
   readonly ref: DelegationResultRef;
   readonly request: DelegationRequest["ref"];
   readonly correlation: DelegationRunCorrelation;
@@ -158,6 +160,8 @@ export class DelegationResultValidationError extends TypeError {
 }
 
 export function createDelegationResult(input: {
+  readonly sourceOnly?:SourceReportDisposition|ClosedReportPurpose;
+  readonly publication?:ReportPublication;
   readonly resultId: string;
   readonly request: DelegationRequest;
   readonly correlation: DelegationRunCorrelation;
@@ -170,6 +174,8 @@ export function createDelegationResult(input: {
 }): DelegationResult {
   try {
     strictRecord(input, "DelegationResultInput", [
+      "sourceOnly",
+      "publication",
       "resultId",
       "request",
       "correlation",
@@ -190,29 +196,40 @@ export function createDelegationResult(input: {
       fail("delegation_result_request_mismatch", "Delegation result correlation does not match the request.");
     }
     validateChildResult(input.childResult, correlation);
+    const publication=input.publication&&retainReportPublication(input.publication,reportAudience(request,input.childResult));
+    const pinned=request.task.metadata.reportPublisher;
+    const sourceOnly=input.sourceOnly&&originalSourceDisposition(input.sourceOnly,request,input.childResult);
+    const scoped=pinned!==undefined;
+    if(sourceOnly&&(publication||input.narrative!==null))throw new TypeError("source_disposition_not_publishable");
+    if(scoped&&!sourceOnly&&(!publication||request.task.metadata.reportDisclosureRule!==publication.format||
+      createDelegationContractIdentity("publisher",pinned)!==createDelegationContractIdentity("publisher",publication.publisher)))
+      throw new TypeError("report_publication_required");
+    if(!scoped&&publication)throw new TypeError("report_publisher_not_bound");
     const narrative = snapshotNarrative(
       input.narrative,
       request.expectedResult.maxInlineNarrativeCodeUnits,
       input.childResult,
       `${resultId}:narrative`,
     );
-    const effects = snapshotEffects(input.effects);
+    const effects = snapshotEffects(scoped?{status:"not_disclosed",attempted:0,settled:0,uncertain:0,settlementRefs:[]}:input.effects);
+    if(publication)assertPublishedNarrative(publication,narrative);
     const usage = snapshotUsage(input.usage);
     const limitDisposition = snapshotLimitDisposition(
       input.limitDisposition,
       request.limits,
     );
     const evidence = transferRefs(
-      input.childResult.evidenceRefs,
+      scoped?[]:input.childResult.evidenceRefs,
       requestedMaximum(request, "evidence"),
       "evidence",
     );
     const artifacts = transferRefs(
-      input.childResult.artifactRefs,
+      scoped?[]:input.childResult.artifactRefs,
       requestedMaximum(request, "artifacts"),
       "artifacts",
     );
-    const terminal = terminalSummary(input.childResult);
+    const originalTerminal=terminalSummary(input.childResult);
+    const terminal=scoped&&originalTerminal.status==="failed"?{...originalTerminal,code:"descendant_failed",failureDiagnostic:null}:originalTerminal;
     const expectationCoverage = request.expectedResult.requirements.map(
       (requirement) => coverageFor(
         requirement.form,
@@ -230,6 +247,7 @@ export function createDelegationResult(input: {
       fail("delegation_result_time_invalid", "Delegation result cannot precede child settlement.");
     }
     const material = {
+      ...(publication?{publication}:{}),
       request: request.ref,
       correlation,
       terminal,
@@ -272,6 +290,7 @@ export function snapshotDelegationResult(
 ): DelegationResult {
   try {
     strictRecord(input, "DelegationResult", [
+      "publication",
       "schemaVersion",
       "ref",
       "request",
@@ -300,7 +319,9 @@ export function snapshotDelegationResult(
     ) {
       throw new TypeError("Delegation result request and correlation disagree.");
     }
-    const terminal = snapshotTerminal(input.terminal);
+    const terminal = snapshotTerminal(input.terminal,input.effects?.status==="not_disclosed");
+    const publication=input.publication&&retainReportPublication(input.publication,{child:correlation.child.run.id,parent:correlation.origin.parent.run.id,
+      requestId:request.id,requestRevision:request.revision,terminalId:terminal.cause.id,terminalRevision:terminal.cause.revision,purpose:"task"});
     const limits = snapshotDelegationLimits(input.limits);
     const narrative = input.narrative === null
       ? null
@@ -311,6 +332,12 @@ export function snapshotDelegationResult(
     const evidence = snapshotReferenceTransfer(input.evidence, "evidence");
     const artifacts = snapshotReferenceTransfer(input.artifacts, "artifacts");
     const effects = snapshotEffects(input.effects);
+    if(publication){
+      assertPublishedNarrative(publication,narrative);
+      if(effects.status!=="not_disclosed"||evidence.totalCount||artifacts.totalCount||terminal.failureDiagnostic)
+        throw new TypeError("report_scope_mismatch");
+    }else if(effects.status==="not_disclosed"&&(narrative||evidence.totalCount||artifacts.totalCount||terminal.failureDiagnostic||
+      (terminal.status==="failed"&&terminal.code!=="descendant_failed")))throw new TypeError("report_scope_mismatch");
     const usage = snapshotUsage(input.usage);
     const limitDisposition = snapshotLimitDisposition(input.limitDisposition, limits);
     const expectationCoverage = snapshotCoverage(input.expectationCoverage);
@@ -324,6 +351,7 @@ export function snapshotDelegationResult(
     }
     const createdAt = isoDateTime(input.createdAt, "createdAt");
     const material = deepFreeze({
+      ...(publication?{publication}:{}),
       request,
       correlation,
       terminal,
@@ -356,6 +384,13 @@ export function snapshotDelegationResult(
       error instanceof Error ? error.message : "Delegation result is invalid.",
     );
   }
+}
+
+function assertPublishedNarrative(publication:ReportPublication,narrative:DelegationNarrative|null){
+  const origins=publication.parts.flatMap(p=>p.kind==="text"?[p.source]:[]);
+  if((narrative?.source.digest??null)!==publication.narrativeDigest||
+    createDelegationContractIdentity("origins",origins)!==createDelegationContractIdentity("origins",narrative?.source.origins??[]))
+    throw new TypeError("report_narrative_scope_mismatch");
 }
 
 function validateChildResult(
@@ -410,12 +445,14 @@ function snapshotEffects(input: DelegationEffectSummary): DelegationEffectSummar
     "uncertain",
     "settlementRefs",
   ]);
-  if (!["none", "known", "partial", "unknown"].includes(input.status)) {
+  if (!["none", "known", "partial", "unknown","not_disclosed"].includes(input.status)) {
     throw new TypeError("Delegation effect status is unsupported.");
   }
   const attempted = nonNegativeInteger(input.attempted, "effects.attempted");
   const settled = nonNegativeInteger(input.settled, "effects.settled");
   const uncertain = nonNegativeInteger(input.uncertain, "effects.uncertain");
+  if(input.status==="not_disclosed"&&(attempted||settled||uncertain||input.settlementRefs.length))
+    throw new TypeError("Undisclosed effects cannot carry counts or locators.");
   if (settled + uncertain > attempted) {
     throw new TypeError("Delegation effect counts are inconsistent.");
   }
@@ -549,6 +586,7 @@ function terminalSummary(result: RunResult): DelegationTerminalSummary {
 
 function snapshotTerminal(
   input: DelegationTerminalSummary,
+  restricted=false,
 ): DelegationTerminalSummary {
   strictRecord(input, "DelegationTerminalSummary", [
     "status",
@@ -580,7 +618,7 @@ function snapshotTerminal(
   if ((input.status === "failed") !== (failureKind !== null)) {
     throw new TypeError("Delegation terminal failure attribution is inconsistent.");
   }
-  if ((input.status === "failed") !== (failureDiagnostic !== null)) {
+  if (!(restricted&&input.status==="failed"&&failureDiagnostic===null) && (input.status === "failed") !== (failureDiagnostic !== null)) {
     throw new TypeError("Delegation terminal failure diagnostic is inconsistent.");
   }
   if (input.status === "cancelled" && code !== "runtime_cancelled") {
@@ -755,7 +793,8 @@ function coverageFor(
       break;
     case "effects":
       notApplicable = effects.status === "none";
-      present = !notApplicable;
+      unavailable=effects.status==="not_disclosed";
+      present = !notApplicable&&!unavailable;
       itemCount = present ? 1 : 0;
       break;
   }

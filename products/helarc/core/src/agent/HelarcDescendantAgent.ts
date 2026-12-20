@@ -295,6 +295,8 @@ export function createHelarcDescendantAgentContribution(
                 descendantFailure(reason,"Child report source is retained but has not been made accessible to this recipient.")};
           }
           const materials = await materialHandoff?.project(input.result) ?? [];
+          if("kind" in materials)return {status:"partial" as const,output:null,
+            failure:descendantFailure("report_recipient_closed","The recipient no longer accepts this report.")};
           if (materials.length && outcome.output !== null) outcome = {...outcome, output: {...outcome.output as object, material_refs: materials}};
           if (!executionHandoff) return outcome;
           return executionHandoff.project(input.result).then(page => {
@@ -344,6 +346,9 @@ function projectDescendantResult(
   },
 ): import("@agent-anything/agent-runtime/execution-coordinator").DescendantOperationOutcome {
   const result = input.result;
+  if(result.publication?.outcome==="limitation")return {status:"partial" as const,
+    output:{agent_id:input.continuation?.id??null,status:"limited",summary:"No report is available for this task."},
+    failure:descendantFailure("report_disclosure_limited","No report is available for this task.")};
   const artifacts = result.artifacts.refs;
   const output = Object.freeze({
     agent_id: input.continuation?.id ?? null,
@@ -362,7 +367,7 @@ function projectDescendantResult(
   const requiredMissing = result.expectationCoverage.some(
     ({ required, disposition }) => required && disposition !== "present",
   );
-  const uncertain = result.effects.status === "partial" ||
+  const uncertain = result.publication?.outcome==="partial" || result.effects.status === "partial" ||
     result.effects.status === "unknown" ||
     result.limitDisposition.status === "exhausted";
   if (result.terminal.status === "completed" && !requiredMissing && !uncertain) {
